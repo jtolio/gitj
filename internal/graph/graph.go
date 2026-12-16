@@ -10,20 +10,27 @@ type Node struct {
 	Parents []int
 }
 
+// Edge is a line in one lane of a row. Lines that belong to the same run
+// of commits share a color number. The mainline has color 0.
+type Edge struct {
+	Lane, Color int
+}
+
 // Row is the layout of one commit.
 type Row struct {
 	Lane     int
+	Color    int
 	Mainline bool
 	// Stub is set when the commit has parents but none of them is drawn.
 	Stub bool
-	// Up lists the lanes whose lines enter the row from above and end at
-	// the commit.
-	Up []int
-	// Pass lists the lanes whose lines cross the row.
-	Pass []int
-	// Down lists the lanes that lines from the commit leave the row on,
-	// one per drawn parent.
-	Down []int
+	// Up lists the lines that enter the row from above and end at the
+	// commit.
+	Up []Edge
+	// Pass lists the lines that cross the row.
+	Pass []Edge
+	// Down lists the lines that leave the commit through the bottom of
+	// the row, one per drawn parent.
+	Down []Edge
 }
 
 // Layout assigns a lane to every commit. The mainline is the first-parent
@@ -62,21 +69,28 @@ func Layout(nodes []Node, tip int, detach bool) []Row {
 
 	rows := make([]Row, len(nodes))
 	lanes := []int{-1} // row awaited by each lane, -1 when the lane is free
+	colors := []int{0} // color of the line in each lane
+	nextColor := 1
+	// alloc returns a free lane and gives it a color of its own, so that a
+	// lane reused by an unrelated branch does not look like a continuation.
 	alloc := func() int {
-		for j := 1; j < len(lanes); j++ {
-			if lanes[j] < 0 {
-				return j
-			}
+		j := 1
+		for ; j < len(lanes) && lanes[j] >= 0; j++ {
 		}
-		lanes = append(lanes, -1)
-		return len(lanes) - 1
+		if j == len(lanes) {
+			lanes = append(lanes, -1)
+			colors = append(colors, 0)
+		}
+		colors[j] = nextColor
+		nextColor++
+		return j
 	}
 	for i, n := range nodes {
 		r := &rows[i]
 		r.Mainline = spine[i]
 		for j, want := range lanes {
 			if want == i {
-				r.Up = append(r.Up, j)
+				r.Up = append(r.Up, Edge{j, colors[j]})
 				lanes[j] = -1
 			}
 		}
@@ -84,13 +98,14 @@ func Layout(nodes []Node, tip int, detach bool) []Row {
 		case spine[i]:
 			r.Lane = 0
 		case len(r.Up) > 0:
-			r.Lane = r.Up[0]
+			r.Lane = r.Up[0].Lane
 		default:
 			r.Lane = alloc()
 		}
+		r.Color = colors[r.Lane]
 		for j, want := range lanes {
 			if want >= 0 {
-				r.Pass = append(r.Pass, j)
+				r.Pass = append(r.Pass, Edge{j, colors[j]})
 			}
 		}
 		cut := detach && merged[i] && !spine[i]
@@ -106,7 +121,7 @@ func Layout(nodes []Node, tip int, detach bool) []Row {
 				}
 			}
 			lanes[j] = p
-			r.Down = append(r.Down, j)
+			r.Down = append(r.Down, Edge{j, colors[j]})
 		}
 		r.Stub = len(r.Down) == 0 && len(n.Parents) > 0
 	}

@@ -85,9 +85,9 @@ func (a *App) loadHistory() error {
 	h.lanes = make([]int, len(h.rows))
 	for i, r := range h.rows {
 		n := r.Lane
-		for _, lanes := range [][]int{r.Up, r.Pass, r.Down} {
-			for _, j := range lanes {
-				n = max(n, j)
+		for _, edges := range [][]graph.Edge{r.Up, r.Pass, r.Down} {
+			for _, e := range edges {
+				n = max(n, e.Lane)
 			}
 		}
 		h.lanes[i] = min(n+1, maxLanes)
@@ -281,7 +281,7 @@ func drawGraph(gtx C, r graph.Row, height int) {
 	dp := float32(gtx.Dp(1))
 	top, mid, bottom := float32(0), float32(height)/2, float32(height)
 	x := laneX(r.Lane)
-	stroke := func(lane int, mainline bool, draw func(p *clip.Path)) {
+	stroke := func(color int, mainline bool, draw func(p *clip.Path)) {
 		var p clip.Path
 		p.Begin(gtx.Ops)
 		draw(&p)
@@ -289,31 +289,31 @@ func drawGraph(gtx C, r graph.Row, height int) {
 		if mainline {
 			width = 2.5 * dp
 		}
-		paint.FillShape(gtx.Ops, laneColors[lane%len(laneColors)], clip.Stroke{Path: p.End(), Width: width}.Op())
+		paint.FillShape(gtx.Ops, laneColors[color%len(laneColors)], clip.Stroke{Path: p.End(), Width: width}.Op())
 	}
-	for _, j := range r.Pass {
-		xj := laneX(j)
-		stroke(j, j == 0, func(p *clip.Path) {
+	for _, e := range r.Pass {
+		xj := laneX(e.Lane)
+		stroke(e.Color, e.Lane == 0, func(p *clip.Path) {
 			p.MoveTo(f32.Pt(xj, top))
 			p.LineTo(f32.Pt(xj, bottom))
 		})
 	}
-	for _, j := range r.Up {
-		xj := laneX(j)
-		stroke(j, j == 0 && r.Mainline, func(p *clip.Path) {
+	for _, e := range r.Up {
+		xj := laneX(e.Lane)
+		stroke(e.Color, e.Lane == 0 && r.Mainline, func(p *clip.Path) {
 			p.MoveTo(f32.Pt(xj, top))
-			if j == r.Lane {
+			if e.Lane == r.Lane {
 				p.LineTo(f32.Pt(x, mid))
 			} else {
 				p.CubeTo(f32.Pt(xj, mid), f32.Pt((xj+x)/2, mid), f32.Pt(x, mid))
 			}
 		})
 	}
-	for _, j := range r.Down {
-		xj := laneX(j)
-		stroke(j, j == 0 && r.Mainline, func(p *clip.Path) {
+	for _, e := range r.Down {
+		xj := laneX(e.Lane)
+		stroke(e.Color, e.Lane == 0 && r.Mainline, func(p *clip.Path) {
 			p.MoveTo(f32.Pt(x, mid))
-			if j == r.Lane {
+			if e.Lane == r.Lane {
 				p.LineTo(f32.Pt(x, bottom))
 			} else {
 				p.CubeTo(f32.Pt((x+xj)/2, mid), f32.Pt(xj, mid), f32.Pt(xj, bottom))
@@ -321,13 +321,13 @@ func drawGraph(gtx C, r graph.Row, height int) {
 		})
 	}
 	if r.Stub {
-		stroke(r.Lane, false, func(p *clip.Path) {
+		stroke(r.Color, false, func(p *clip.Path) {
 			p.MoveTo(f32.Pt(x, mid))
-			p.LineTo(f32.Pt(x, mid+(bottom-mid)*0.8))
+			p.LineTo(f32.Pt(x, mid+(bottom-mid)*0.6))
 		})
 	}
 	radius := gtx.Dp(4)
 	center := image.Pt(int(x), height/2)
 	dot := image.Rectangle{Min: center.Sub(image.Pt(radius, radius)), Max: center.Add(image.Pt(radius, radius))}
-	paint.FillShape(gtx.Ops, laneColors[r.Lane%len(laneColors)], clip.Ellipse(dot).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, laneColors[r.Color%len(laneColors)], clip.Ellipse(dot).Op(gtx.Ops))
 }

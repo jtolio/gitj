@@ -310,12 +310,34 @@ func (a *App) nextChangedFile(step int) {
 	a.tree.reveal(a.file.path)
 }
 
+const keyHelp = `
+Mouse:
+  click a commit          select it, or clear the selection if it is the only one
+  shift-click a commit    select the commits between it and the last clicked one
+  click a "moved" label   jump to the other end of the moved block
+  click a fold            show the hidden unchanged lines
+  shift-wheel             scroll code sideways
+
+Keys:
+  Tab, shift-Tab          move focus between the history, tree and file panels
+  up, down, j, k          move within the focused panel (shift extends the commit range)
+  PageUp, PageDown, Home, End
+  left, right, h, l       close or open a directory, or scroll code sideways
+  Enter                   open a file or toggle a directory
+  n, p                    next or previous change in the file
+  ], [                    next or previous changed file
+  v                       switch between side-by-side and combined
+  c                       switch between all files and changed files
+  Escape                  clear the commit selection
+`
+
 func main() {
 	limit := flag.Int("n", 1000, "number of commits to load")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: gitj [flags] [repository path]\n")
 		flag.PrintDefaults()
+		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
 	}
 	flag.Parse()
 	path := "."

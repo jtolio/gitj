@@ -24,9 +24,27 @@ var history = []Node{
 	{[]int{9}}, {[]int{9}}, {[]int{10}}, {nil},
 }
 
+// shape is a Row without colors.
+type shape struct {
+	Lane           int
+	Mainline, Stub bool
+	Up, Pass, Down []int
+}
+
+func shapeOf(r Row) shape {
+	lanes := func(edges []Edge) []int {
+		var out []int
+		for _, e := range edges {
+			out = append(out, e.Lane)
+		}
+		return out
+	}
+	return shape{r.Lane, r.Mainline, r.Stub, lanes(r.Up), lanes(r.Pass), lanes(r.Down)}
+}
+
 func TestLayoutDetached(t *testing.T) {
 	rows := Layout(history, 0, true)
-	want := []Row{
+	want := []shape{
 		{Lane: 0, Mainline: true, Down: []int{0, 1}},
 		{Lane: 1, Up: []int{1}, Pass: []int{0}, Down: []int{1}},
 		{Lane: 1, Up: []int{1}, Pass: []int{0}, Down: []int{1}},
@@ -40,20 +58,31 @@ func TestLayoutDetached(t *testing.T) {
 		{Lane: 0, Mainline: true, Up: []int{0}},
 	}
 	for i := range want {
-		if !reflect.DeepEqual(rows[i], want[i]) {
-			t.Errorf("row %d = %+v, want %+v", i, rows[i], want[i])
+		if got := shapeOf(rows[i]); !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("row %d = %+v, want %+v", i, got, want[i])
 		}
+	}
+	// The three branches reuse lane 1 but each has its own color, and
+	// the mainline has color 0.
+	colors := []int{0, 1, 1, 1, 0, 2, 2, 0, 3, 0, 0}
+	for i, want := range colors {
+		if rows[i].Color != want {
+			t.Errorf("row %d color = %d, want %d", i, rows[i].Color, want)
+		}
+	}
+	if e := rows[9].Up[1]; e != (Edge{1, 3}) {
+		t.Errorf("line joining s2 = %+v, want lane 1 in color 3", e)
 	}
 }
 
 func TestLayoutAttached(t *testing.T) {
 	rows := Layout(history, 0, false)
-	if rows[3].Stub || !reflect.DeepEqual(rows[3].Down, []int{1}) {
-		t.Errorf("b1 = %+v, want a line down lane 1 to its fork point", rows[3])
+	if got := shapeOf(rows[3]); got.Stub || !reflect.DeepEqual(got.Down, []int{1}) {
+		t.Errorf("b1 = %+v, want a line down lane 1 to its fork point", got)
 	}
 	// M2 is the fork point of b1 and the first parent of M1.
-	if !reflect.DeepEqual(rows[4].Up, []int{0, 1}) {
-		t.Errorf("M2.Up = %v, want [0 1]", rows[4].Up)
+	if got := shapeOf(rows[4]); !reflect.DeepEqual(got.Up, []int{0, 1}) {
+		t.Errorf("M2.Up = %v, want [0 1]", got.Up)
 	}
 }
 
