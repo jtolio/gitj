@@ -57,6 +57,7 @@ var (
 	colMarkAdded   = rgb(0x2f7a2f)
 	colRowMoved    = rgb(0x2a2a4a)
 	colMoveChip    = rgb(0x4a4a8a)
+	colMapMoved    = rgb(0x8080e8)
 	colRowAbsent   = rgb(0x191a1c)
 	colRowFold     = rgb(0x25262a)
 	colGutter      = rgb(0x6b6b6b)

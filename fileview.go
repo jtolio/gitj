@@ -46,10 +46,16 @@ type filePanel struct {
 	chips [2]map[int]moveChip
 
 	split    bool         // side by side instead of combined
+	showAll  bool         // unchanged lines are not folded
 	expanded map[int]bool // folds the user opened, by first hidden row
 	vrows    []vrow
 
-	toggle  [2]widget.Clickable
+	toggle     [2]widget.Clickable
+	foldToggle [2]widget.Clickable
+	// minimap lists the runs of changed list rows, for the overview strip
+	// beside the scrollbar. mapTag receives the strip's pointer events.
+	minimap []mapRun
+	mapTag  bool
 	list    widget.List
 	scrollX int // horizontal scroll in pixels
 	clicks  map[int]*widget.Clickable
@@ -88,7 +94,8 @@ func (a *App) openFile(name string) {
 		f.list.Position = layout.Position{}
 		f.scrollX = 0
 	}
-	*f = filePanel{path: name, title: name, split: f.split, toggle: f.toggle, list: f.list, scrollX: f.scrollX,
+	*f = filePanel{path: name, title: name, split: f.split, showAll: f.showAll,
+		toggle: f.toggle, foldToggle: f.foldToggle, list: f.list, scrollX: f.scrollX,
 		expanded: map[int]bool{}}
 	if name == "" || a.rev == nil {
 		return
@@ -192,7 +199,7 @@ func (f *filePanel) rebuild() {
 			if j < len(rows) {
 				hi -= foldContext
 			}
-			if f.plain || hi-lo < minFold || f.expanded[lo] {
+			if f.plain || f.showAll || hi-lo < minFold || f.expanded[lo] {
 				lo, hi = j, j
 			}
 			for k := i; k < j; k++ {
@@ -251,6 +258,18 @@ func (f *filePanel) rebuild() {
 		}
 		i = j
 	}
+	f.minimap = f.minimap[:0]
+	for vi, v := range f.vrows {
+		old, new := f.mapColors(v)
+		if old.A == 0 && new.A == 0 {
+			continue
+		}
+		if n := len(f.minimap); n > 0 && f.minimap[n-1].end == vi && f.minimap[n-1].old == old && f.minimap[n-1].new == new {
+			f.minimap[n-1].end++
+			continue
+		}
+		f.minimap = append(f.minimap, mapRun{vi, vi + 1, old, new})
+	}
 }
 
 // find returns the list row that shows diff row r on the given side.
@@ -288,6 +307,102 @@ func (f *filePanel) setSplit(split bool) {
 	f.split = split
 	f.rebuild()
 	f.scrollTo(f.find(row, side))
+}
+
+// setShowAll shows every unchanged line, or folds those away from changes.
+func (f *filePanel) setShowAll(all bool) {
+	row, side := f.top()
+	f.showAll = all
+	f.rebuild()
+	f.scrollTo(f.find(row, side))
+}
+
+// mapRun is a run of list rows that the minimap draws in one color per
+// side. A zero color leaves that side empty.
+type mapRun struct {
+	start, end int // list rows, end exclusive
+	old, new   color.NRGBA
+}
+
+// mapColors returns the minimap colors of one list row.
+func (f *filePanel) mapColors(v vrow) (old, new color.NRGBA) {
+	if v.fold > 0 {
+		return
+	}
+	side := func(row, side int) color.NRGBA {
+		if row < 0 {
+			return color.NRGBA{}
+		}
+		switch r := f.rows[row]; {
+		case side == sideOld && r.MovedTo != nil, side == sideNew && r.MovedFrom != nil:
+			return colMapMoved
+		case r.Kind == diff.Change:
+			return colModified
+		case r.Kind == diff.Delete:
+			return colDeleted
+		case r.Kind == diff.Insert:
+			return colAdded
+		}
+		return color.NRGBA{}
+	}
+	old, new = side(v.old, sideOld), side(v.new, sideNew)
+	if !f.split {
+		// The combined view has one column, so the strip has one too.
+		if old.A == 0 {
+			old = new
+		}
+		new = old
+	}
+	return old, new
+}
+
+// layoutMinimap draws a narrow overview of the whole file beside the
+// scrollbar: where its changes are, and which part is on screen. In the
+// side-by-side view its left half stands for the old side and its right
+// half for the new side. A click or drag scrolls there.
+func (a *App) layoutMinimap(gtx C) D {
+	f := &a.file
+	size := image.Pt(gtx.Dp(18), gtx.Constraints.Max.Y)
+	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+	fillRect(gtx, image.Rectangle{Max: size}, colRowAbsent)
+	if len(f.vrows) == 0 {
+		return D{Size: size}
+	}
+	// A short file is drawn at its real row height, a long one is scaled
+	// to fit.
+	unit := min(float32(size.Y)/float32(len(f.vrows)), float32(a.cell.height))
+	pointer.CursorPointer.Add(gtx.Ops)
+	event.Op(gtx.Ops, &f.mapTag)
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &f.mapTag, Kinds: pointer.Press | pointer.Drag})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(pointer.Event); ok {
+			a.focus = panelFile
+			f.scrollTo(min(int(e.Position.Y/unit), len(f.vrows)-1) - f.list.Position.Count/2)
+			gtx.Execute(op.InvalidateCmd{})
+		}
+	}
+	span := func(start, end int) (y0, y1 int) {
+		y0 = int(float32(start) * unit)
+		return y0, max(int(float32(end)*unit), y0+gtx.Dp(2))
+	}
+	half := size.X / 2
+	for _, r := range f.minimap {
+		y0, y1 := span(r.start, r.end)
+		if r.old.A != 0 {
+			fillRect(gtx, image.Rect(gtx.Dp(2), y0, half, y1), r.old)
+		}
+		if r.new.A != 0 {
+			fillRect(gtx, image.Rect(half, y0, size.X-gtx.Dp(2), y1), r.new)
+		}
+	}
+	p := f.list.Position
+	y0, y1 := span(p.First, p.First+p.Count)
+	y1 = max(y1, y0+gtx.Dp(6)) // keep the screen marker visible in a long file
+	fillRect(gtx, image.Rect(0, y0, size.X, y1), color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x30})
+	return D{Size: size}
 }
 
 func (f *filePanel) isChange(vi int) bool {
@@ -413,6 +528,19 @@ func (a *App) layoutFilePanel(gtx C) D {
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
+					if f.plain {
+						return D{}
+					}
+					active := 1
+					if f.showAll {
+						active = 0
+					}
+					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
+						return a.toggle(gtx, &f.foldToggle, [2]string{"All lines", "Changes"}, active,
+							func(i int) { f.setShowAll(i == 0) })
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
 					active := 0
 					if f.split {
 						active = 1
@@ -444,7 +572,13 @@ func (a *App) layoutFilePanel(gtx C) D {
 					f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
 				}
 			}
-			return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
+			list := func(gtx C) D {
+				return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
+			}
+			if f.plain {
+				return list(gtx)
+			}
+			return layout.Flex{}.Layout(gtx, layout.Flexed(1, list), layout.Rigid(a.layoutMinimap))
 		},
 	)
 }

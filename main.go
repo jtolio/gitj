@@ -302,6 +302,8 @@ func (a *App) key(name key.Name, shift bool) {
 		a.focus = (a.focus + step) % panelCount
 	case "V":
 		a.file.setSplit(!a.file.split)
+	case "F":
+		a.file.setShowAll(!a.file.showAll)
 	case "C":
 		a.tree.setChangedOnly(!a.tree.changedOnly)
 	case "B":
@@ -376,6 +378,7 @@ Mouse:
   click a "moved" label   jump to the other end of the moved block
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged
+  click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
 
 Keys:
@@ -388,6 +391,7 @@ Keys:
   n, p                    next or previous change in the file
   ], [                    next or previous changed file
   v                       switch between side-by-side and combined
+  f                       show all lines of the file, or fold the unchanged ones
   c                       switch between all files and changed files
   b                       show or hide the commits of merged branches
   Escape                  clear the commit selection
