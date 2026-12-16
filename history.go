@@ -202,7 +202,9 @@ func (a *App) historyColumns(gtx C, left unit.Dp, description, author, date layo
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, description),
-			layout.Rigid(func(gtx C) D { return fixedWidth(gtx, authorWidth, author) }),
+			layout.Rigid(func(gtx C) D {
+				return fixedWidth(gtx, authorWidth, func(gtx C) D { return layout.Inset{Right: 10}.Layout(gtx, author) })
+			}),
 			layout.Rigid(func(gtx C) D { return fixedWidth(gtx, dateWidth, date) }),
 		)
 	})

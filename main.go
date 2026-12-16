@@ -266,7 +266,7 @@ func (a *App) key(name key.Name, shift bool) {
 		case panelTree:
 			a.treeKey(name)
 		case panelFile:
-			a.file.key(name)
+			a.file.key(name, a.cell)
 		}
 	}
 }

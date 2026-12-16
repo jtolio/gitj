@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -49,7 +51,7 @@ type filePanel struct {
 
 	toggle  [2]widget.Clickable
 	list    widget.List
-	scrollX int // horizontal scroll in characters
+	scrollX int // horizontal scroll in pixels
 	clicks  map[int]*widget.Clickable
 	nav     int // list row that the last jump to a change went to
 
@@ -308,13 +310,13 @@ func (f *filePanel) nextChange(dir int) {
 	}
 }
 
-func (f *filePanel) key(name key.Name) {
+func (f *filePanel) key(name key.Name, cell cellMetrics) {
 	page := max(f.list.Position.Count-2, 1)
 	switch name {
 	case key.NameLeftArrow, "H":
-		f.scrollX = max(f.scrollX-8, 0)
+		f.scrollX = max(f.scrollX-int(8*cell.advance), 0)
 	case key.NameRightArrow, "L":
-		f.scrollX += 8
+		f.scrollX += int(8 * cell.advance)
 	case key.NameHome:
 		f.scrollTo(0)
 	case key.NameEnd:
@@ -418,6 +420,20 @@ func (a *App) layoutFile(gtx C) D {
 			}
 			if message != "" {
 				return layout.Center.Layout(gtx, a.label(message, colDim).Layout)
+			}
+			// The list takes vertical scrolling. Horizontal scrolling,
+			// which a wheel sends while shift is held, moves the code.
+			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+			event.Op(gtx.Ops, f)
+			for {
+				ev, ok := gtx.Event(pointer.Filter{Target: f, Kinds: pointer.Scroll,
+					ScrollX: pointer.ScrollRange{Min: -f.scrollX, Max: 1 << 20}})
+				if !ok {
+					break
+				}
+				if e, ok := ev.(pointer.Event); ok {
+					f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
+				}
 			}
 			return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
 		},
@@ -558,10 +574,10 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 		return float32(offset) * adv
 	}
 	codeX := int(x)
-	visible := float32(width-codeX) + float32(f.scrollX)*adv
+	visible := float32(width - codeX + f.scrollX)
 	func() {
 		defer clip.Rect{Min: image.Pt(codeX, 0), Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
-		defer op.Offset(image.Pt(codeX-int(float32(f.scrollX)*adv), 0)).Push(gtx.Ops).Pop()
+		defer op.Offset(image.Pt(codeX-f.scrollX, 0)).Push(gtx.Ops).Pop()
 		for _, m := range s.marks {
 			fillRect(gtx, image.Rect(int(col(m.Start)), 0, int(col(m.End)), h), s.markBg)
 		}
