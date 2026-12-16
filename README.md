@@ -35,14 +35,17 @@ The result is one binary. At run time it needs libc, EGL, and the Wayland or
 X11 client libraries. It runs on Wayland and on X11. Windows and macOS builds
 have not been tried.
 
-To give the window an icon on a Linux desktop, install the desktop entry and
-the icon, with `gitj` on your `PATH`:
+## Install
 
 ```
-cp desktop/gitj.desktop ~/.local/share/applications/
-mkdir -p ~/.local/share/icons/hicolor/scalable/apps
-cp desktop/gitj.svg ~/.local/share/icons/hicolor/scalable/apps/
+./install.sh
 ```
+
+This builds gitj and installs it for your user: the binary to `~/.local/bin`,
+and a desktop entry and an icon below `~/.local/share`, which give the window
+its icon and put gitj in the application menu. `./install.sh /usr/local`
+installs below another prefix, and `./install.sh --uninstall` removes the
+files again.
 
 To build without the GitLab backend:
 
@@ -223,7 +226,7 @@ commits when that commit alone is selected. That is what GitLab accepts.
 | `internal/diff` | line and word diffs, moved lines, three-way merge |
 | `internal/forge` | what a forge backend provides, and the config file |
 | `internal/forge/gitlab` | the GitLab backend |
-| `desktop` | the desktop entry and the icon |
+| `desktop`, `install.sh` | the desktop entry, the icon, and the script that installs them |
 | `mockups` | the comparison of Gio, egui and GPUI that led to Gio |
 
 A forge backend implements the `Forge` interface in `internal/forge` and
