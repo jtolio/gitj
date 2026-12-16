@@ -62,6 +62,9 @@ type App struct {
 	confirmDelete *forge.Note
 	// jumpThread is a thread to scroll to once its review has loaded.
 	jumpThread *forge.Thread
+	// excludeRebase leaves out of a comparison of two versions what a
+	// rebase between them brought in.
+	excludeRebase bool
 	// revision is where the history starts, or empty for HEAD.
 	revision string
 
@@ -98,6 +101,13 @@ type review struct {
 	compare [2]int
 	// commentable says that the forge takes new comments on this diff.
 	commentable bool
+	// rebase is set when two versions with different bases are compared
+	// without what the rebase between them brought in. It holds the base
+	// of the older and of the newer version. oldContent, parallel to
+	// changes, then holds the old side of a file where it is not a file
+	// of the repository.
+	rebase     *[2]repo.Hash
+	oldContent []*repo.Content
 	// commits lists the reviewed commits from newest to oldest: the
 	// selection, or the history tip when nothing is selected.
 	commits   []repo.Hash
@@ -140,6 +150,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 	a.tree.changedOnly = true
 	a.tree.userOpen = map[string]bool{}
 	a.threadOpen = map[string]bool{}
+	a.excludeRebase = true
 	if err := a.loadHistory(); err != nil {
 		return nil, err
 	}
@@ -184,7 +195,11 @@ func (a *App) startReview() {
 		}
 		if h.compare >= 0 {
 			rev.scope, rev.commentable = scopeNone, false
-			rev.compare = [2]int{min(h.version, h.compare) + 1, max(h.version, h.compare) + 1}
+			lo, hi := min(h.version, h.compare), max(h.version, h.compare)
+			rev.compare = [2]int{lo + 1, hi + 1}
+			if oldBase, newBase := a.mr.Versions[lo].Base, a.mr.Versions[hi].Base; a.excludeRebase && oldBase != newBase {
+				rev.rebase = &[2]repo.Hash{repo.ParseHash(oldBase), repo.ParseHash(newBase)}
+			}
 		}
 		rev.commits = rev.commits[:0]
 		for i, c := range h.hist.Commits {
@@ -208,6 +223,9 @@ func (a *App) startReview() {
 		if err == nil && rev.from != rev.to {
 			rev.changes, err = a.repo.Changes(rev.from, rev.to)
 		}
+		if err == nil && rev.rebase != nil {
+			rev.changes, rev.oldContent = withoutRebase(a.repo, rev.changes, rev.rebase[0], rev.rebase[1])
+		}
 		if err != nil {
 			post(func() { a.err = err })
 			return
@@ -224,7 +242,7 @@ func (a *App) startReview() {
 		if len(rev.changes) == 0 {
 			return
 		}
-		diffs := computeDiffs(a.repo, rev.changes)
+		diffs := computeDiffs(a.repo, rev.changes, rev.oldContent)
 		rev.diffs = diffs
 		var threads map[int][]placed
 		if mr != nil {
@@ -244,13 +262,18 @@ func (a *App) startReview() {
 }
 
 // computeDiffs loads both versions of every changed file and diffs them
-// together, so that moves between files are found.
-func computeDiffs(r *repo.Repo, changes []repo.Change) []*fileDiff {
+// together, so that moves between files are found. oldContent, if not
+// nil, holds for each change the old version to use in place of the file,
+// or nil.
+func computeDiffs(r *repo.Repo, changes []repo.Change, oldContent []*repo.Content) []*fileDiff {
 	diffs := make([]*fileDiff, len(changes))
 	files := make([]*diff.File, len(changes))
 	for i, c := range changes {
 		d := &fileDiff{}
 		old, err := r.Content(c.Old)
+		if oldContent != nil && oldContent[i] != nil {
+			old, err = *oldContent[i], nil
+		}
 		new, err2 := r.Content(c.New)
 		switch {
 		case err != nil:

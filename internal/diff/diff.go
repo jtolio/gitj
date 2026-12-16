@@ -4,6 +4,7 @@
 package diff
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -547,4 +548,37 @@ func wordMarks(a, b string) (am, bm []Mark) {
 		bm = add(bm, b, tb[j])
 	}
 	return am, bm
+}
+
+// Merge3 applies to ours the changes that lead from base to theirs, as a
+// three-way merge does. Where both sides changed the same lines of base
+// in different ways, the lines of ours are kept, and conflicts counts
+// those places.
+func Merge3(base, ours, theirs []string) (merged []string, conflicts int) {
+	mo, mt := lineDiff(base, ours), lineDiff(base, theirs)
+	// take merges the lines that both sides have in place of one stretch
+	// of base.
+	take := func(b, o, t []string) {
+		switch {
+		case slices.Equal(o, b):
+			merged = append(merged, t...)
+		case slices.Equal(t, b) || slices.Equal(o, t):
+			merged = append(merged, o...)
+		default:
+			merged = append(merged, o...)
+			conflicts++
+		}
+	}
+	i, io, it := 0, 0, 0
+	for b := range base {
+		// A line of base that both sides kept ends a stretch.
+		if mo.oldTo[b] < 0 || mt.oldTo[b] < 0 {
+			continue
+		}
+		take(base[i:b], ours[io:mo.oldTo[b]], theirs[it:mt.oldTo[b]])
+		merged = append(merged, base[b])
+		i, io, it = b+1, mo.oldTo[b]+1, mt.oldTo[b]+1
+	}
+	take(base[i:], ours[io:], theirs[it:])
+	return merged, conflicts
 }

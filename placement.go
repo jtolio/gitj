@@ -54,7 +54,12 @@ func placeThreads(r *repo.Repo, rev *review, mr *forge.Review) map[int][]placed 
 		if !ok || home == "" || line < 0 || rev.diffs[i].notice != "" {
 			continue
 		}
+		source := home // the commit whose file is compared with the new side
 		d := rev.diffs[i]
+		// Without the rebase, the old side is not the tree of a commit.
+		if home == from && rev.rebase != nil {
+			home = ""
+		}
 		switch home {
 		case to:
 			if line < len(d.New) {
@@ -76,10 +81,10 @@ func placeThreads(r *repo.Repo, rev *review, mr *forge.Review) map[int][]placed 
 			}
 			continue
 		}
-		key := home + "\x00" + path
+		key := source + "\x00" + path
 		rows, ok := mapped[key]
 		if !ok {
-			if file, found := r.FileAt(repo.ParseHash(home), path); found {
+			if file, found := r.FileAt(repo.ParseHash(source), path); found {
 				if content, err := r.Content(file); err == nil && content.Notice == "" {
 					earlier := &diff.File{Old: diff.Lines(content.Text), New: d.New}
 					diff.Files([]*diff.File{earlier})

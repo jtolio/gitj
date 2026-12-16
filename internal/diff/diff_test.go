@@ -334,3 +334,34 @@ func TestManyUniqueLines(t *testing.T) {
 		t.Errorf("Added = %d, Removed = %d, rows = %d", f.Added, f.Removed, len(f.Rows))
 	}
 }
+
+func TestMerge3(t *testing.T) {
+	base := lines("one\ntwo\nthree\nfour\nfive\nsix\n")
+	tests := []struct {
+		name         string
+		ours, theirs string
+		want         string
+		conflicts    int
+	}{
+		{"only theirs changed", "one\ntwo\nthree\nfour\nfive\nsix\n", "one\nTWO\nthree\nfour\nfive\nsix\n",
+			"one TWO three four five six", 0},
+		{"only ours changed", "one\ntwo\nthree\nfour\nFIVE\nsix\n", "one\ntwo\nthree\nfour\nfive\nsix\n",
+			"one two three four FIVE six", 0},
+		{"different lines changed", "one\ntwo\nthree\nfour\nFIVE\nsix\n", "zero\none\nTWO\nthree\nfour\nfive\nsix\n",
+			"zero one TWO three four FIVE six", 0},
+		// Changes to neighboring lines have no unchanged line between
+		// them, so they count as one place.
+		{"neighboring lines changed", "one\ntwo\nthree\nfour\nFIVE\nsix\n", "one\ntwo\nthree\nfour\nfive\n",
+			"one two three four FIVE six", 1},
+		{"the same change on both sides", "one\nTWO\nthree\nfour\nfive\nsix\n", "one\nTWO\nthree\nfour\nfive\nsix\n",
+			"one TWO three four five six", 0},
+		{"the same line changed differently", "one\nours\nthree\nfour\nfive\nsix\n", "one\ntheirs\nthree\nfour\nfive\nsix\n",
+			"one ours three four five six", 1},
+	}
+	for _, tt := range tests {
+		got, conflicts := Merge3(base, lines(tt.ours), lines(tt.theirs))
+		if s := strings.Join(got, " "); s != tt.want || conflicts != tt.conflicts {
+			t.Errorf("%s: merged %q with %d conflicts, want %q with %d", tt.name, s, conflicts, tt.want, tt.conflicts)
+		}
+	}
+}

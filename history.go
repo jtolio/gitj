@@ -51,6 +51,7 @@ type historyPanel struct {
 	// versions of the merge request, or -1. compare is a second version
 	// that the selected one is compared with, or -1.
 	version, compare int
+	rebaseToggle     [2]widget.Clickable
 	versionList      widget.List
 	versionClicks    []widget.Clickable // one per version
 	versionsHidden   bool               // the rows of earlier versions are hidden
@@ -217,6 +218,15 @@ func (h *historyPanel) versionRange() (from, to string) {
 		return versions[min(h.version, h.compare)].Head, versions[max(h.version, h.compare)].Head
 	}
 	return versions[h.version].Base, versions[h.version].Head
+}
+
+// rebased reports whether two versions are compared that have different
+// bases.
+func (h *historyPanel) rebased() bool {
+	if h.mr == nil || h.version < 0 || h.compare < 0 {
+		return false
+	}
+	return h.mr.Versions[h.version].Base != h.mr.Versions[h.compare].Base
 }
 
 // extraRows returns the number of rows that the merge request has above
@@ -506,6 +516,21 @@ func (a *App) layoutHistory(gtx C) D {
 						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D { return layout.Flex{}.Layout(gtx, children...) })
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+					layout.Rigid(func(gtx C) D {
+						// Two versions on different bases can be compared
+						// with or without what the rebase brought in.
+						if !h.rebased() {
+							return D{}
+						}
+						active := 0
+						if a.excludeRebase {
+							active = 1
+						}
+						return layout.Inset{Right: 16}.Layout(gtx, func(gtx C) D {
+							return a.toggle(gtx, &h.rebaseToggle, [2]string{"With rebase", "Without rebase"}, active,
+								func(i int) { a.excludeRebase = i == 1; a.startReview() })
+						})
+					}),
 					layout.Rigid(func(gtx C) D {
 						active := 0
 						if h.collapsed {

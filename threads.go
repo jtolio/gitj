@@ -394,8 +394,14 @@ func (a *App) infoRows(cols int) []*textRow {
 	if title := a.rev.title(a.mr); title != "" {
 		add(seg(title, colForge))
 		if a.rev.compare != [2]int{} {
-			for _, line := range wrap("The files show the difference between the heads of the two versions. "+
-				"If the merge request was rebased in between, that includes the changes that the new base brought in.", cols) {
+			note := "The files show the difference between the heads of the two versions."
+			if a.history.rebased() && a.rev.rebase == nil {
+				note += " The merge request was rebased in between, so that includes the changes that the new base brought in."
+			} else if a.rev.rebase != nil {
+				note = "The files show what changed between the two versions, without the changes that the rebase between " +
+					"them brought in: the older version is shown as it would be on the base of the newer one."
+			}
+			for _, line := range wrap(note, cols) {
 				add(seg(line, colDim))
 			}
 		} else {
