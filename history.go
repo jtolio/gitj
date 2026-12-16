@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"io"
+	"strings"
 
 	"gioui.org/f32"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
@@ -37,6 +40,7 @@ type historyPanel struct {
 	list   widget.List
 	clicks []widget.Clickable
 	more   widget.Clickable
+	copyID widget.Clickable // the commit ID in the header, which copies itself
 
 	// sel is the selected commit rows from newest to oldest, connected by
 	// parent links. selected flags the same rows.
@@ -104,6 +108,23 @@ func (h *historyPanel) setSelection(sel []int, anchor int) {
 	for _, i := range sel {
 		h.selected[i] = true
 	}
+}
+
+// selectionID names what the file panel shows: the hash of the one
+// selected commit, the range that a longer selection is diffed over, or
+// the hash of the history tip when nothing is selected. full is the same
+// with unabbreviated hashes, for the clipboard.
+func (h *historyPanel) selectionID() (shown, full string) {
+	switch len(h.sel) {
+	case 0:
+		return h.hist.Tip.String(), h.hist.Tip.String()
+	case 1:
+		id := h.hist.Commits[h.sel[0]].Hash.String()
+		return id, id
+	}
+	from := h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent.String()
+	to := h.hist.Commits[h.sel[0]].Hash.String()
+	return from[:12] + ".." + to[:12], from + ".." + to
 }
 
 // selectCommits replaces the selection and reviews it.
@@ -178,7 +199,21 @@ func (a *App) layoutHistory(gtx C) D {
 			if a.err != nil {
 				return a.label(a.err.Error(), colDeleted).Layout(gtx)
 			}
-			return a.historyColumns(gtx, 0, a.label(title, colDim).Layout,
+			id, full := h.selectionID()
+			if h.copyID.Clicked(gtx) {
+				gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(full))})
+			}
+			description := func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(a.label(title, colDim).Layout),
+					layout.Rigid(func(gtx C) D {
+						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D {
+							return h.copyID.Layout(gtx, a.code(id, colFg).Layout)
+						})
+					}),
+				)
+			}
+			return a.historyColumns(gtx, 0, description,
 				a.label("Author", colDim).Layout, a.label("Date", colDim).Layout)
 		},
 		func(gtx C) D {

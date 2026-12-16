@@ -322,6 +322,7 @@ const keyHelp = `
 Mouse:
   click a commit          select it, or clear the selection if it is the only one
   shift-click a commit    select the commits between it and the last clicked one
+  click the commit hash   copy it (a range copies as from..to)
   click a "moved" label   jump to the other end of the moved block
   click a fold            show the hidden unchanged lines
   shift-wheel             scroll code sideways
