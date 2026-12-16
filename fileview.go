@@ -425,7 +425,7 @@ func (a *App) layoutFilePanel(gtx C) D {
 		func(gtx C) D {
 			message := f.notice
 			if f.path == "" {
-				message = "Select a file in the tree."
+				message = "Select a file in the tree. Press ? for the list of controls."
 			}
 			if message != "" {
 				return layout.Center.Layout(gtx, a.label(message, colDim).Layout)

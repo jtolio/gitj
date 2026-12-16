@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"image"
+	"image/color"
 	"os"
+	"strings"
 
 	"gioui.org/app"
 	"gioui.org/font"
@@ -15,6 +17,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/paint"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"gioui.org/x/component"
 
@@ -53,6 +56,9 @@ type App struct {
 
 	focus          panelID
 	vsplit, hsplit component.Resize
+
+	help      bool // the controls overlay is shown
+	helpClick widget.Clickable
 
 	history historyPanel
 	tree    treePanel
@@ -212,7 +218,7 @@ func (a *App) Layout(gtx C) D {
 	a.measure(gtx)
 	a.handleKeys(gtx)
 	paint.Fill(gtx.Ops, colBg)
-	return a.vsplit.Layout(gtx,
+	d := a.vsplit.Layout(gtx,
 		a.layoutHistory,
 		func(gtx C) D {
 			return a.hsplit.Layout(gtx, a.layoutTree, a.layoutFile, func(gtx C) D {
@@ -223,6 +229,38 @@ func (a *App) Layout(gtx C) D {
 			return fill(colHandle)(sized(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(4))))
 		},
 	)
+	if a.help {
+		a.layoutHelp(gtx)
+	}
+	return d
+}
+
+// layoutHelp draws the list of controls over the whole window. A click
+// anywhere closes it.
+func (a *App) layoutHelp(gtx C) D {
+	if a.helpClick.Clicked(gtx) {
+		a.help = false
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	gtx.Constraints.Min = gtx.Constraints.Max
+	return a.helpClick.Layout(gtx, func(gtx C) D {
+		fillRect(gtx, image.Rectangle{Max: gtx.Constraints.Max}, color.NRGBA{A: 0xb0})
+		return layout.Center.Layout(gtx, func(gtx C) D {
+			return layout.Background{}.Layout(gtx, fill(colPanelHead), func(gtx C) D {
+				return layout.UniformInset(20).Layout(gtx, func(gtx C) D {
+					var rows []layout.FlexChild
+					for _, line := range strings.Split(strings.Trim(keyHelp, "\n"), "\n") {
+						col := colFg
+						if !strings.HasPrefix(line, " ") {
+							col = colAccent // a section heading
+						}
+						rows = append(rows, layout.Rigid(a.code(line+" ", col).Layout))
+					}
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+				})
+			})
+		})
+	})
 }
 
 // sized returns gtx constrained to exactly the given size.
@@ -247,6 +285,14 @@ func (a *App) handleKeys(gtx C) {
 }
 
 func (a *App) key(name key.Name, shift bool) {
+	if a.help {
+		a.help = false // any key closes the overlay
+		return
+	}
+	if name == "?" || name == "/" && shift {
+		a.help = true
+		return
+	}
 	switch name {
 	case key.NameTab:
 		step := panelID(1)
@@ -334,7 +380,8 @@ Mouse:
 Keys:
   Tab, shift-Tab          move focus between the history, tree and file panels
   up, down, j, k          move within the focused panel (shift extends the commit range)
-  PageUp, PageDown, Home, End
+  PageUp, PageDown        move by a page
+  Home, End               move to the first or last row
   left, right, h, l       close or open a merge's branch or a directory, or scroll code sideways
   Enter                   open a file or toggle a directory
   n, p                    next or previous change in the file
@@ -343,6 +390,7 @@ Keys:
   c                       switch between all files and changed files
   b                       show or hide the commits of merged branches
   Escape                  clear the commit selection
+  ?                       show this list, any key or click closes it
 `
 
 func main() {
