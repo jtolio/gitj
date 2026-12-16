@@ -93,6 +93,10 @@ The tree lists the files at the newest selected commit. "All | Changed"
 switches between every file and the files that the selection changed. Changed
 files carry a letter: `M` modified, `A` added, `D` deleted, `R` renamed.
 
+Within a directory, files that share a name are listed with definitions first
+and tests last: `foo.proto`, `foo.h`, `foo.cc`, `foo_test.cc`. The `]` and `[`
+keys move through the changed files in that order.
+
 The first entry, "Commit message", shows the hash, parents, author, dates and
 message of every selected commit.
 

@@ -43,6 +43,7 @@ type treePanel struct {
 	visible     []*node
 	changedOnly bool
 	changes     int
+	changed     []string // paths of the changed files, in the order of the tree
 	// userOpen records directories that the user opened or closed, by
 	// path. Other directories are open when they contain a change.
 	userOpen map[string]bool
@@ -154,6 +155,20 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 		n.parent = nil
 	}
 	t.roots, t.changes = root.children, len(rev.changes)
+	// The changed files in the order of the tree, for moving through
+	// them with the keys.
+	t.changed = t.changed[:0]
+	var walk func(nodes []*node)
+	walk = func(nodes []*node) {
+		for _, n := range nodes {
+			if n.dir {
+				walk(n.children)
+			} else if n.status != 0 {
+				t.changed = append(t.changed, n.path)
+			}
+		}
+	}
+	walk(t.roots)
 	t.flatten()
 }
 
@@ -161,7 +176,8 @@ func dirOf(path string) string {
 	return path[:max(strings.LastIndexByte(path, '/'), 0)]
 }
 
-// sortNodes orders directories before files, then by name.
+// sortNodes orders directories before files. Directories go by name, and
+// files so that definitions come before implementations and tests last.
 func sortNodes(nodes []*node) {
 	sort.Slice(nodes, func(i, j int) bool {
 		if a, b := nodes[i].path == infoPath, nodes[j].path == infoPath; a != b {
@@ -170,7 +186,10 @@ func sortNodes(nodes []*node) {
 		if nodes[i].dir != nodes[j].dir {
 			return nodes[i].dir
 		}
-		return nodes[i].name < nodes[j].name
+		if nodes[i].dir {
+			return nodes[i].name < nodes[j].name
+		}
+		return fileBefore(nodes[i].name, nodes[j].name)
 	})
 }
 

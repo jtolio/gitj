@@ -491,22 +491,28 @@ func motion(name key.Name, page int) (delta int, ok bool) {
 	return 0, false
 }
 
-// nextChangedFile opens the changed file after or before the open one.
+// nextChangedFile opens the changed file after or before the open one,
+// in the order of the tree.
 func (a *App) nextChangedFile(step int) {
-	if a.rev == nil || len(a.rev.changes) == 0 {
+	changed := a.tree.changed
+	if len(changed) == 0 {
 		return
 	}
-	i, ok := a.rev.changeIdx[a.file.path]
-	switch {
-	case ok:
-		i += step
-	case step < 0:
-		i = len(a.rev.changes) - 1
+	// From a file that is not changed, the keys go to the first or the
+	// last changed file.
+	i := -1
+	if step < 0 {
+		i = len(changed)
 	}
-	if i < 0 || i >= len(a.rev.changes) {
+	for k, path := range changed {
+		if path == a.file.path {
+			i = k
+		}
+	}
+	if i += step; i < 0 || i >= len(changed) {
 		return
 	}
-	a.openFile(a.rev.changes[i].Path)
+	a.openFile(changed[i])
 	a.tree.reveal(a.file.path)
 }
 
