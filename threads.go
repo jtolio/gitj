@@ -398,6 +398,12 @@ func (a *App) infoRows(cols int) []*textRow {
 			// points to the switch between them.
 			var note string
 			switch {
+			case a.rev.from == a.rev.to && !a.history.rebased():
+				note = "The two versions are identical: they have the same commits on the same base, so there is " +
+					"nothing to show. A forge may record a new version without any change to the code."
+			case a.rev.from == a.rev.to:
+				note = "The two versions have the same commits. Only the base that the merge request is compared " +
+					"with moved between them, so no file differs."
 			case !a.history.rebased():
 				note = "The two versions have the same base, so the files show the difference between their heads."
 			case a.rev.rebase != nil:

@@ -738,6 +738,14 @@ func (a *App) versionRow(gtx C, v int) D {
 					children = append(children, layout.Flexed(1, a.label(mr.Title, colFg).Layout))
 				} else {
 					text := fmt.Sprintf("earlier version of %s, head %.10s", mr.ID, mr.Versions[v].Head)
+					// A forge may record a new version without new commits,
+					// for example when the target branch moved.
+					switch next := mr.Versions[v+1]; {
+					case next.Head == mr.Versions[v].Head && next.Base == mr.Versions[v].Base:
+						text += fmt.Sprintf(", identical to version %d", v+2)
+					case next.Head == mr.Versions[v].Head:
+						text += fmt.Sprintf(", same commits as version %d on another base", v+2)
+					}
 					children = append(children,
 						layout.Rigid(func(gtx C) D { return D{Size: image.Pt(gtx.Dp(14), 0)} }),
 						chip(fmt.Sprintf("version %d", v+1), repo.RefTag),
