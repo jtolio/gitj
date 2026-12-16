@@ -51,7 +51,7 @@ Flags come before the other arguments.
 
 | Command | Shows |
 |---|---|
-| `gitj` | the repository in the current directory, from HEAD |
+| `gitj` | the repository in the current directory, from HEAD, with the top commit selected |
 | `gitj path/to/repo` | another repository |
 | `gitj HEAD~10` | the history from that commit, with the commit selected |
 | `gitj -all` | every branch and tag, not only HEAD and the mainline |

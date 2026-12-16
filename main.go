@@ -162,6 +162,9 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 	case rev != "" && a.history.hist.Mainline >= 0:
 		// A revision named on the command line is the one to review.
 		a.history.setSelection([]int{a.history.hist.Mainline}, a.history.hist.Mainline)
+	case len(a.history.hist.Commits) > 0:
+		// Otherwise the review starts with the commit at the top.
+		a.history.setSelection([]int{0}, 0)
 	}
 	a.startReview()
 	return a, nil
