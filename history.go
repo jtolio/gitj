@@ -6,10 +6,12 @@ import (
 	"image/color"
 	"io"
 	"strings"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -58,7 +60,9 @@ type historyPanel struct {
 	clicks []widget.Clickable // one per commit
 	arrows []widget.Clickable // one per commit, used by merges that own a branch
 	more   widget.Clickable
-	copyID widget.Clickable // the commit ID in the header, which copies itself
+	idText widget.Selectable // the commit ID in the header
+	copyID widget.Clickable  // the button that copies the commit ID
+	copied time.Time         // when the commit ID was last copied
 	toggle [2]widget.Clickable
 
 	// sel is the selected commits from newest to oldest, connected by
@@ -305,13 +309,34 @@ func (a *App) layoutHistory(gtx C) D {
 			id, full := h.selectionID()
 			if h.copyID.Clicked(gtx) {
 				gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(full))})
+				h.copied = gtx.Now
+			}
+			// The button confirms a copy for a moment.
+			copyLabel := "copy"
+			if until := h.copied.Add(1500 * time.Millisecond); gtx.Now.Before(until) {
+				copyLabel = "copied"
+				gtx.Execute(op.InvalidateCmd{At: until})
 			}
 			description := func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(a.label(title, colDim).Layout),
 					layout.Rigid(func(gtx C) D {
-						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D {
-							return h.copyID.Layout(gtx, a.code(id, colFg).Layout)
+						// The ID can be selected with the mouse and copied
+						// with ctrl-C, like any text.
+						l := a.code(id, colFg)
+						l.State, l.SelectionColor = &h.idText, colSelected
+						return layout.Inset{Left: 16, Right: 8}.Layout(gtx, l.Layout)
+					}),
+					layout.Rigid(func(gtx C) D {
+						return h.copyID.Layout(gtx, func(gtx C) D {
+							pointer.CursorPointer.Add(gtx.Ops)
+							bg, fg := colBg, colDim
+							if h.copyID.Hovered() || copyLabel == "copied" {
+								bg, fg = colHover, colFg
+							}
+							return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
+								return layout.Inset{Left: 8, Right: 8, Top: 1, Bottom: 1}.Layout(gtx, a.label(copyLabel, fg).Layout)
+							})
 						})
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
