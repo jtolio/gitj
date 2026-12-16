@@ -75,8 +75,10 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 			}
 		}
 	}
-	for _, th := range rev.threads(mr) {
-		count(th.Anchor.NewPath, th)
+	for i, threads := range rev.placed {
+		for _, p := range threads {
+			count(rev.changes[i].Path, p.thread)
+		}
 	}
 	dirs := map[string]*node{}
 	root := &node{dir: true, depth: -1}
@@ -114,8 +116,8 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 		}
 	}
 	info := "Commit message"
-	if rev.scope == scopeReview {
-		info = "Merge request " + mr.ID
+	if name := rev.title(mr); name != "" {
+		info = name
 	} else if n := len(rev.commits); n > 1 {
 		info = fmt.Sprintf("%d commit messages", n)
 	}
@@ -125,7 +127,7 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 		// The entry of the merge request shows the comments that are on
 		// no line of the shown diff.
 		for _, th := range mr.Threads {
-			if an := th.Anchor; an == nil || an.Commit != "" || an.Head != mr.Head || an.NewPath == "" {
+			if th.Anchor == nil || rev.placed != nil && !rev.isPlaced(th) {
 				count(infoPath, th)
 			}
 		}

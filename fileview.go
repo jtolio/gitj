@@ -45,8 +45,8 @@ type filePanel struct {
 	oldPath, newPath string
 	// threads holds the comment threads on the file by side and line.
 	// threadRows renders one as text rows.
-	threads    map[[2]int][]*forge.Thread
-	threadRows func(t *forge.Thread, cols int) []*textRow
+	threads    map[[2]int][]placed
+	threadRows func(p placed, cols int) []*textRow
 	// advance is the width of a character. builtWidth is the row width
 	// that the text rows were wrapped for.
 	advance    float32
@@ -123,7 +123,7 @@ func (a *App) openFile(name string) {
 	}
 	*f = filePanel{path: name, title: name, split: f.split, showAll: f.showAll,
 		toggle: f.toggle, foldToggle: f.foldToggle, list: f.list, scrollX: f.scrollX,
-		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.threadRows,
+		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.placedRows,
 		expanded: map[int]bool{}}
 	if name == "" || a.rev == nil {
 		return
@@ -147,7 +147,7 @@ func (a *App) openFile(name string) {
 		f.oldHL, f.newHL = highlight(c.OldPath, f.old), highlight(c.Path, f.new)
 		f.chips = moveChips(a.rev, i, f.rows)
 		f.changed, f.oldPath, f.newPath = true, c.OldPath, c.Path
-		f.threads = a.fileThreads(c)
+		f.threads = a.fileThreads(i)
 	} else {
 		content, err := a.repo.Content(a.rev.files[name])
 		if err != nil {
@@ -323,12 +323,12 @@ func (f *filePanel) rebuild() {
 		shown := map[*forge.Thread]bool{}
 		for _, v := range code {
 			f.vrows = append(f.vrows, v)
-			for _, t := range f.rowThreads(v) {
-				if shown[t] {
+			for _, p := range f.rowThreads(v) {
+				if shown[p.thread] {
 					continue
 				}
-				shown[t] = true
-				for _, r := range f.threadRows(t, cols) {
+				shown[p.thread] = true
+				for _, r := range f.threadRows(p, cols) {
 					f.vrows = append(f.vrows, vrow{old: -1, new: -1, text: r})
 				}
 			}
@@ -906,8 +906,8 @@ func (a *App) openInfo() {
 	f := &a.file
 	f.info, f.infoRows = true, a.infoRows
 	switch n := len(a.rev.commits); {
-	case a.rev.scope == scopeReview:
-		f.title = "Merge request " + a.mr.ID
+	case a.rev.title(a.mr) != "":
+		f.title = a.rev.title(a.mr)
 	case n > 1:
 		f.title = fmt.Sprintf("%d commit messages", n)
 	default:

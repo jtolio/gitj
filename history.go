@@ -41,12 +41,20 @@ type historyPanel struct {
 	nodes        []graph.Node
 	chain, owner []int
 	owns         []bool // the commit is a merge that brought in a branch
-	// inMR flags the commits of the merge request under review. The
-	// merge request has a row of its own above the commits, and
-	// mrSelected says that this row is selected, which selects them all.
-	inMR       []bool
-	mrSelected bool
-	mrClick    widget.Clickable
+	// inMR flags the commits of the current version of the merge request
+	// under review. rowOf finds the row of a commit.
+	inMR  []bool
+	rowOf map[repo.Hash]int
+	// The merge request has rows of its own above the commits: one for
+	// its current version, then one for each earlier version, newest
+	// first. version is the index of the selected version in the
+	// versions of the merge request, or -1. compare is a second version
+	// that the selected one is compared with, or -1.
+	version, compare int
+	versionList      widget.List
+	versionClicks    []widget.Clickable // one per version
+	versionsHidden   bool               // the rows of earlier versions are hidden
+	versionsArrow    widget.Clickable
 
 	// collapsed hides the commits of merged branches, so that each merge
 	// is a single row. override lists the merges whose branch the user
@@ -81,7 +89,7 @@ type historyPanel struct {
 	// parent links. selected flags the same commits.
 	sel      []int
 	selected []bool
-	review   *forge.Review // the merge request, for selectionID
+	mr       *forge.Review // the merge request under review, or nil
 	anchor   int           // commit that a range selection extends from, or -1
 	cursor   int           // commit that the keyboard moves from
 }
@@ -89,7 +97,15 @@ type historyPanel struct {
 // loadHistory reads the commit list and lays out its graph. The selection
 // is kept for commits that are still listed.
 func (a *App) loadHistory() error {
-	hist, err := a.repo.Log(a.limit, a.all, a.revision)
+	var versions []string // heads of the versions of the merge request
+	if a.mr != nil {
+		for _, v := range a.mr.Versions {
+			versions = append(versions, v.Head)
+		}
+		// Commits that comments were written on are shown as well.
+		versions = append(versions, threadCommits(a.mr)...)
+	}
+	hist, err := a.repo.Log(a.limit, a.all, a.revision, versions...)
 	if err != nil {
 		return err
 	}
@@ -125,8 +141,10 @@ func (a *App) loadHistory() error {
 		h.nodes[i].Parents = c.Parents
 	}
 	h.inMR = make([]bool, len(h.nodes))
+	h.rowOf = rowOf
 	if a.mr != nil {
-		h.markMR(a.mr, rowOf)
+		h.markMR(a.mr)
+		h.versionClicks = make([]widget.Clickable, len(a.mr.Versions))
 	}
 	h.chain, h.owner = graph.Chains(h.nodes, hist.Mainline)
 	h.owns = make([]bool, len(h.nodes))
@@ -146,49 +164,94 @@ func (a *App) loadHistory() error {
 	return nil
 }
 
-// markMR flags the commits of a merge request, which are the ancestors of
-// its head that are not ancestors of its base, and labels its head and
-// base in the history.
-func (h *historyPanel) markMR(mr *forge.Review, rowOf map[repo.Hash]int) {
-	// ancestors flags row i and every row reachable from it. Parents
-	// come after their children, so one pass is enough.
-	ancestors := func(hash string) []bool {
-		flags := make([]bool, len(h.nodes))
-		i, ok := rowOf[repo.ParseHash(hash)]
-		if !ok {
-			return flags
-		}
-		flags[i] = true
-		for ; i < len(h.nodes); i++ {
-			for _, p := range h.nodes[i].Parents {
-				if flags[i] && p >= 0 {
-					flags[p] = true
-				}
-			}
-		}
+// ancestors flags the row of a commit and every row reachable from it.
+// Parents come after their children, so one pass is enough.
+func (h *historyPanel) ancestors(hash string) []bool {
+	flags := make([]bool, len(h.nodes))
+	i, ok := h.rowOf[repo.ParseHash(hash)]
+	if !ok {
 		return flags
 	}
-	head, base := ancestors(mr.Head), ancestors(mr.Base)
-	for i := range h.inMR {
-		h.inMR[i] = head[i] && !base[i]
+	flags[i] = true
+	for ; i < len(h.nodes); i++ {
+		for _, p := range h.nodes[i].Parents {
+			if flags[i] && p >= 0 {
+				flags[p] = true
+			}
+		}
 	}
+	return flags
+}
+
+// between flags the commits that are ancestors of to and not of from.
+func (h *historyPanel) between(from, to string) []bool {
+	a, b := h.ancestors(from), h.ancestors(to)
+	for i := range b {
+		b[i] = b[i] && !a[i]
+	}
+	return b
+}
+
+// markMR flags the commits of the current version of a merge request,
+// and labels its base and the head of each version in the history.
+func (h *historyPanel) markMR(mr *forge.Review) {
+	h.inMR = h.between(mr.Base, mr.Head)
 	label := func(hash, name string) {
-		if i, ok := rowOf[repo.ParseHash(hash)]; ok {
+		if i, ok := h.rowOf[repo.ParseHash(hash)]; ok {
 			c := h.hist.Commits[i]
 			c.Refs = append([]repo.Ref{{Name: name, Kind: repo.RefForge}}, c.Refs...)
 		}
+	}
+	for i, v := range mr.Versions[:len(mr.Versions)-1] {
+		label(v.Head, fmt.Sprintf("%s v%d", mr.ID, i+1))
 	}
 	label(mr.Head, mr.ID)
 	label(mr.Base, fmt.Sprintf("%s base on %s", mr.ID, mr.Target))
 }
 
-// selectMR selects the row of the merge request, which reviews all of
-// its commits together.
-func (a *App) selectMR() {
+// versionRange returns the commits that the diff of the selected version
+// runs between, or of the two versions that are compared.
+func (h *historyPanel) versionRange() (from, to string) {
+	versions := h.mr.Versions
+	if h.compare >= 0 {
+		return versions[min(h.version, h.compare)].Head, versions[max(h.version, h.compare)].Head
+	}
+	return versions[h.version].Base, versions[h.version].Head
+}
+
+// extraRows returns the number of rows that the merge request has above
+// the commits.
+func (h *historyPanel) extraRows(mr *forge.Review) int {
+	switch {
+	case mr == nil:
+		return 0
+	case h.versionsHidden:
+		return 1
+	}
+	return len(mr.Versions)
+}
+
+// selectVersion selects the row of a version of the merge request, which
+// reviews all of its commits together. With extend, the version is
+// compared with the one selected before.
+func (a *App) selectVersion(v int, extend bool) {
 	h := &a.history
+	other := -1
+	if extend && h.version >= 0 && h.version != v {
+		other = h.version
+	}
 	h.setSelection(nil, -1)
-	h.mrSelected, h.cursor = true, -1
-	copy(h.selected, h.inMR)
+	h.version, h.compare = v, other
+	h.cursor = -(len(a.mr.Versions) - v) // the row of the version
+	h.mr = a.mr
+	h.selected = h.between(h.versionRange())
+	// The commits scroll to the first one of the selection.
+	for i, selected := range h.selected {
+		if selected && h.pos[i] >= 0 {
+			h.list.ScrollTo(max(h.pos[i]-1, 0))
+			break
+		}
+	}
 	a.startReview()
 }
 
@@ -273,7 +336,7 @@ func (h *historyPanel) setOpen(i int, open bool) {
 }
 
 func (h *historyPanel) setSelection(sel []int, anchor int) {
-	h.sel, h.anchor, h.mrSelected = sel, anchor, false
+	h.sel, h.anchor, h.version, h.compare = sel, anchor, -1, -1
 	h.idText.ClearSelection()
 	h.selected = make([]bool, len(h.hist.Commits))
 	for _, i := range sel {
@@ -288,8 +351,8 @@ func (h *historyPanel) setSelection(sel []int, anchor int) {
 func (h *historyPanel) selectionID() (shown, full string) {
 	switch len(h.sel) {
 	case 0:
-		if h.mrSelected {
-			from, to := h.review.Base, h.review.Head
+		if h.version >= 0 {
+			from, to := h.versionRange()
 			return from[:12] + ".." + to[:12], from + ".." + to
 		}
 		return h.hist.Tip.String(), h.hist.Tip.String()
@@ -333,12 +396,9 @@ func (a *App) historyKey(name key.Name, shift bool) {
 	if len(h.display) == 0 {
 		return
 	}
-	// extra is 1 when the list starts with the row of the merge request,
-	// which the cursor is on when it is -1.
-	extra := 0
-	if a.mr != nil {
-		extra = 1
-	}
+	// The list starts with the rows of the merge request. The cursor is
+	// -1 on the first of them, -2 on the second, and so on.
+	extra := h.extraRows(a.mr)
 	switch name {
 	case key.NameRightArrow, "L":
 		if h.cursor >= 0 {
@@ -353,17 +413,21 @@ func (a *App) historyKey(name key.Name, shift bool) {
 		if !ok {
 			return
 		}
-		k := -1
+		at := -h.cursor - 1 // list row of the cursor
 		if h.cursor >= 0 {
-			k = h.pos[h.cursor]
+			at = extra + h.pos[h.cursor]
 		}
-		k = min(max(k+delta, -extra), len(h.display)-1)
-		if k < 0 {
-			a.selectMR()
+		at = min(max(at+delta, 0), extra+len(h.display)-1)
+		if at < extra {
+			a.selectVersion(len(a.mr.Versions)-1-at, shift)
 		} else {
-			a.pickCommit(h.display[k], shift, false)
+			a.pickCommit(h.display[at-extra], shift, false)
 		}
-		scrollIntoView(&h.list, k+extra)
+		if at < extra {
+			scrollIntoView(&h.versionList, at)
+		} else {
+			scrollIntoView(&h.list, at-extra)
+		}
 	}
 }
 
@@ -379,18 +443,16 @@ func (a *App) layoutHistory(gtx C) D {
 	if h.more.Clicked(gtx) {
 		a.loadMore()
 	}
-	h.review = a.mr
-	extra := 0
-	if a.mr != nil {
-		extra = 1
-	}
-	count := extra + len(h.display)
+	h.mr = a.mr
+	extra := h.extraRows(a.mr)
+	count := len(h.display)
 	if h.hist.Truncated {
 		count++
 	}
 	// Clicks are collected while the visible rows are laid out and
 	// applied afterwards, because they change what the rows show.
 	var apply func()
+	commits := func(gtx C) D { return a.layoutCommits(gtx, count, &apply) }
 	d := panel(gtx, a.focus == panelHistory,
 		func(gtx C) D {
 			title := fmt.Sprintf("%d commits", len(h.nodes))
@@ -460,21 +522,62 @@ func (a *App) layoutHistory(gtx C) D {
 				a.label("Author", colDim).Layout, a.label("Date", colDim).Layout)
 		},
 		func(gtx C) D {
+			if a.mr == nil {
+				return commits(gtx)
+			}
+			// The merge request and its versions have a list of their
+			// own above the commits, so that the commits can scroll to
+			// those of a selected version.
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Min.Y = 0
+					gtx.Constraints.Max.Y = min(extra, 5) * max(h.rowHeight, gtx.Dp(20))
+					return material.List(a.th, &h.versionList).Layout(gtx, extra, func(gtx C, k int) D {
+						v := len(a.mr.Versions) - 1 - k
+						for {
+							click, ok := h.versionClicks[v].Update(gtx)
+							if !ok {
+								break
+							}
+							extend := click.Modifiers.Contain(key.ModShift)
+							apply = func() { a.selectVersion(v, extend) }
+						}
+						if h.versionsArrow.Clicked(gtx) {
+							apply = func() { h.versionsHidden = !h.versionsHidden }
+						}
+						return a.versionRow(gtx, v)
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
+					return fill(colHandle)(sized(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(2))))
+				}),
+				layout.Flexed(1, commits),
+			)
+		},
+	)
+	if apply != nil {
+		a.focus = panelHistory
+		apply()
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return d
+}
+
+// layoutCommits lays out the list of commits. A click on a row is passed
+// to apply, to run once the rows are laid out.
+func (a *App) layoutCommits(gtx C, count int, apply *func()) D {
+	h := &a.history
+	{
+		{
 			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 			event.Op(gtx.Ops, h)
 			if pos, ok := secondaryPress(gtx, h); ok {
-				if k := rowAt(&h.list, pos.Y, h.rowHeight) - extra; k >= 0 && k < len(h.display) {
+				if k := rowAt(&h.list, pos.Y, h.rowHeight); k >= 0 && k < len(h.display) {
 					a.focus = panelHistory
 					a.commitMenu(h.display[k])
 				}
 			}
 			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
-				if k -= extra; k < 0 {
-					if h.mrClick.Clicked(gtx) {
-						apply = a.selectMR
-					}
-					return a.mrRow(gtx)
-				}
 				if k == len(h.display) {
 					return material.Clickable(gtx, &h.more, func(gtx C) D {
 						l := a.label(fmt.Sprintf("Load %d more commits", a.limit), colAccent)
@@ -488,23 +591,17 @@ func (a *App) layoutHistory(gtx C) D {
 						break
 					}
 					extend := click.Modifiers.Contain(key.ModShift)
-					apply = func() { a.pickCommit(i, extend, true) }
+					*apply = func() { a.pickCommit(i, extend, true) }
 				}
 				if h.arrows[i].Clicked(gtx) {
-					apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
+					*apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
 				}
 				d := a.commitRow(gtx, k)
 				h.rowHeight = d.Size.Y
 				return d
 			})
-		},
-	)
-	if apply != nil {
-		a.focus = panelHistory
-		apply()
-		gtx.Execute(op.InvalidateCmd{})
+		}
 	}
-	return d
 }
 
 // historyColumns lays out one history row: a left inset for the graph,
@@ -576,31 +673,57 @@ var refColors = map[repo.RefKind]color.NRGBA{
 	repo.RefForge:  rgb(0xff9e64),
 }
 
-// mrRow lays out the row of the merge request at the top of the history.
-func (a *App) mrRow(gtx C) D {
+// versionRow lays out the row of one version of the merge request. The
+// current version shows the merge request itself.
+func (a *App) versionRow(gtx C, v int) D {
 	h := &a.history
 	mr := a.mr
-	return material.Clickable(gtx, &h.mrClick, func(gtx C) D {
+	current := v == len(mr.Versions)-1
+	return material.Clickable(gtx, &h.versionClicks[v], func(gtx C) D {
 		return layout.Background{}.Layout(gtx,
 			func(gtx C) D {
 				size := gtx.Constraints.Min
 				switch {
-				case h.mrSelected:
+				case v == h.version || v == h.compare:
 					fillRect(gtx, image.Rectangle{Max: size}, colSelected)
-				case h.cursor < 0 && a.focus == panelHistory:
+				case h.cursor == -(len(mr.Versions)-v) && a.focus == panelHistory:
 					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
 				}
 				return D{Size: size}
 			},
 			func(gtx C) D {
-				description := func(gtx C) D {
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.refChip(gtx, repo.Ref{Name: "merge request " + mr.ID, Kind: repo.RefForge}) }),
-						layout.Rigid(func(gtx C) D { return a.refChip(gtx, repo.Ref{Name: mr.State, Kind: repo.RefBranch}) }),
-						layout.Flexed(1, a.label(mr.Title, colFg).Layout),
-					)
+				chip := func(name string, kind repo.RefKind) layout.FlexChild {
+					return layout.Rigid(func(gtx C) D { return a.refChip(gtx, repo.Ref{Name: name, Kind: kind}) })
 				}
-				return a.historyColumns(gtx, 8, description, a.label(mr.Author.Name, colFg).Layout, a.label("", colDim).Layout)
+				var children []layout.FlexChild
+				date := ""
+				if when := mr.Versions[v].Created; !when.IsZero() {
+					date = when.Local().Format("2006-01-02")
+				}
+				if current {
+					if len(mr.Versions) > 1 {
+						children = append(children, layout.Rigid(func(gtx C) D {
+							return h.versionsArrow.Layout(gtx, func(gtx C) D { return arrow(gtx, true, !h.versionsHidden) })
+						}))
+					}
+					children = append(children, chip("merge request "+mr.ID, repo.RefForge), chip(mr.State, repo.RefBranch))
+					if len(mr.Versions) > 1 {
+						children = append(children, chip(fmt.Sprintf("version %d", v+1), repo.RefTag))
+					}
+					children = append(children, layout.Flexed(1, a.label(mr.Title, colFg).Layout))
+				} else {
+					text := fmt.Sprintf("earlier version of %s, head %.10s", mr.ID, mr.Versions[v].Head)
+					children = append(children,
+						layout.Rigid(func(gtx C) D { return D{Size: image.Pt(gtx.Dp(14), 0)} }),
+						chip(fmt.Sprintf("version %d", v+1), repo.RefTag),
+						layout.Flexed(1, a.label(text, colDim).Layout))
+				}
+				description := func(gtx C) D { return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...) }
+				author := ""
+				if current {
+					author = mr.Author.Name
+				}
+				return a.historyColumns(gtx, 8, description, a.label(author, colFg).Layout, a.label(date, colDim).Layout)
 			},
 		)
 	})

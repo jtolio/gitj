@@ -60,6 +60,8 @@ type App struct {
 	threadOpen map[string]bool
 	// confirmDelete is the note whose delete link was clicked once.
 	confirmDelete *forge.Note
+	// jumpThread is a thread to scroll to once its review has loaded.
+	jumpThread *forge.Thread
 	// revision is where the history starts, or empty for HEAD.
 	revision string
 
@@ -87,10 +89,15 @@ type App struct {
 // review is the comparison that the selected commits define.
 type review struct {
 	from, to repo.Hash
-	// scope and commit say which threads of the merge request belong to
-	// the review. commit is set for scopeCommit.
-	scope  int
-	commit string
+	// scope says which threads of the merge request belong to the
+	// review. commit is set for scopeCommit and version for scopeVersion.
+	// compare holds the numbers of two versions that are compared.
+	scope   int
+	commit  string
+	version int
+	compare [2]int
+	// commentable says that the forge takes new comments on this diff.
+	commentable bool
 	// commits lists the reviewed commits from newest to oldest: the
 	// selection, or the history tip when nothing is selected.
 	commits   []repo.Hash
@@ -99,6 +106,10 @@ type review struct {
 	changeIdx map[string]int
 	// diffs is parallel to changes. It is nil until the diffs are computed.
 	diffs []*fileDiff
+	// placed holds the comment threads of the merge request at their
+	// lines in this review, by index into changes. It is nil until the
+	// diffs are computed.
+	placed map[int][]placed
 }
 
 // fileDiff is the diff of one changed file, or the reason it has none.
@@ -122,6 +133,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 	}
 	a.th, a.mono = newTheme()
 	a.history.list.Axis = layout.Vertical
+	a.history.versionList.Axis = layout.Vertical
 	a.tree.list.Axis = layout.Vertical
 	a.file.list.Axis = layout.Vertical
 	a.file.split = true
@@ -133,7 +145,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 	}
 	switch {
 	case mr != nil:
-		a.selectMR()
+		a.selectVersion(len(mr.Versions)-1, false)
 		return a, nil
 	case rev != "" && a.history.hist.Mainline >= 0:
 		// A revision named on the command line is the one to review.
@@ -156,22 +168,33 @@ func (a *App) startReview() {
 		for _, i := range h.sel {
 			rev.commits = append(rev.commits, h.hist.Commits[i].Hash)
 		}
-		if len(h.sel) == 1 && h.inMR[h.sel[0]] {
+		if len(h.sel) == 1 && a.mr != nil {
 			rev.scope, rev.commit = scopeCommit, rev.to.String()
+			rev.commentable = h.inMR[h.sel[0]]
 		}
 	}
-	if h.mrSelected {
-		rev.scope = scopeReview
-		rev.from, rev.to = repo.ParseHash(a.mr.Base), repo.ParseHash(a.mr.Head)
+	if h.version >= 0 {
+		// A row of the merge request is selected: one version, or two
+		// versions to compare.
+		from, to := h.versionRange()
+		rev.from, rev.to = repo.ParseHash(from), repo.ParseHash(to)
+		rev.scope, rev.version = scopeVersion, h.version
+		if h.version == len(a.mr.Versions)-1 {
+			rev.scope, rev.commentable = scopeReview, true
+		}
+		if h.compare >= 0 {
+			rev.scope, rev.commentable = scopeNone, false
+			rev.compare = [2]int{min(h.version, h.compare) + 1, max(h.version, h.compare) + 1}
+		}
 		rev.commits = rev.commits[:0]
 		for i, c := range h.hist.Commits {
-			if h.inMR[i] {
+			if h.selected[i] {
 				rev.commits = append(rev.commits, c.Hash)
 			}
 		}
 	}
 	a.gen++
-	gen := a.gen
+	gen, mr := a.gen, a.mr
 	post := func(f func()) {
 		a.apply <- func() {
 			if a.gen == gen {
@@ -202,9 +225,18 @@ func (a *App) startReview() {
 			return
 		}
 		diffs := computeDiffs(a.repo, rev.changes)
+		rev.diffs = diffs
+		var threads map[int][]placed
+		if mr != nil {
+			threads = placeThreads(a.repo, rev, mr)
+		}
 		post(func() {
-			rev.diffs = diffs
-			if a.file.pending {
+			rev.placed = threads
+			if mr != nil {
+				a.tree.build(rev, a.mr)
+				a.openFile(a.file.path)
+				a.finishJump()
+			} else if a.file.pending {
 				a.openFile(a.file.path)
 			}
 		})

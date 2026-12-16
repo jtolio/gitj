@@ -18,7 +18,6 @@ import (
 
 	"gitj/internal/diff"
 	"gitj/internal/forge"
-	"gitj/internal/repo"
 )
 
 // textRow is a list row of the file panel that holds text other than
@@ -151,32 +150,24 @@ func (f *filePanel) cols() int {
 	return 2
 }
 
-// fileThreads returns the threads on a changed file in the diff that the
-// review shows, keyed by side and line counted from 0. A thread on an
-// unchanged or added line is keyed by its new line.
-func (a *App) fileThreads(c repo.Change) map[[2]int][]*forge.Thread {
-	threads := map[[2]int][]*forge.Thread{}
-	for _, t := range a.rev.threads(a.mr) {
-		an := t.Anchor
-		if an.NewPath != c.Path && an.OldPath != c.OldPath {
-			continue
-		}
-		k := [2]int{sideNew, an.NewLine - 1}
-		if an.NewLine == 0 {
-			k = [2]int{sideOld, an.OldLine - 1}
-		}
-		threads[k] = append(threads[k], t)
+// fileThreads returns the threads on a changed file of the review, keyed
+// by side and line counted from 0.
+func (a *App) fileThreads(change int) map[[2]int][]placed {
+	threads := map[[2]int][]placed{}
+	for _, p := range a.rev.placed[change] {
+		k := [2]int{p.side, p.line}
+		threads[k] = append(threads[k], p)
 	}
 	return threads
 }
 
 // rowThreads returns the threads attached to the lines that a list row
 // shows.
-func (f *filePanel) rowThreads(v vrow) []*forge.Thread {
+func (f *filePanel) rowThreads(v vrow) []placed {
 	if len(f.threads) == 0 || v.fold > 0 || v.text != nil {
 		return nil
 	}
-	var out []*forge.Thread
+	var out []placed
 	if v.new >= 0 {
 		out = f.threads[[2]int{sideNew, f.rows[v.new].New}]
 	}
@@ -186,12 +177,35 @@ func (f *filePanel) rowThreads(v vrow) []*forge.Thread {
 	return out
 }
 
-// threadRows renders a thread as text rows of the given width.
-func (a *App) threadRows(t *forge.Thread, cols int) []*textRow {
+// placedRows renders a thread at its line in the diff on screen. A
+// thread that was written on another diff says so, and links there.
+func (a *App) placedRows(p placed, cols int) []*textRow {
+	if a.rev.native(a.mr, p.thread) {
+		return a.threadRows(p.thread, cols)
+	}
+	from, _, _ := origin(a.mr, p.thread)
+	lead := []textSeg{seg("written on "+from, colModified)}
+	if !p.exact {
+		lead = append(lead, seg(", and the line has changed since", colModified))
+	}
+	if a.canGoTo(p.thread) {
+		lead = append(lead, seg("    ", colDim), link("go there", func() { a.goToThread(p.thread) }))
+	}
+	return a.threadRows(p.thread, cols, lead...)
+}
+
+// threadRows renders a thread as text rows of the given width. lead, if
+// given, is a line above the first comment.
+func (a *App) threadRows(t *forge.Thread, cols int, lead ...textSeg) []*textRow {
 	var rows []*textRow
 	bar := colForge
 	add := func(segs ...textSeg) {
 		rows = append(rows, &textRow{segs: segs, card: true, bar: bar})
+	}
+	if len(lead) > 0 {
+		add(lead...)
+		add()
+		rows[1].rule = true
 	}
 	// boxed closes the box and puts an empty row above and below it.
 	boxed := func() []*textRow {
@@ -342,30 +356,28 @@ func (a *App) infoRows(cols int) []*textRow {
 				}
 			}
 		}
-		// Threads that the shown diff has no place for are listed here
+		// Threads on a line that the files do not show are listed here
 		// with the place they were written on.
 		first := true
 		for _, t := range mr.Threads {
 			an := t.Anchor
-			if an == nil || an.Commit == "" && an.Head == mr.Head && an.NewPath != "" {
+			if an == nil || a.rev.placed == nil || a.rev.isPlaced(t) {
 				continue
 			}
 			if first {
-				heading("Comments on single commits and on earlier versions")
+				heading("Comments on lines that the current version no longer has")
 				first = false
 			}
+			from, _, _ := origin(mr, t)
 			where := an.NewPath
 			if line := max(an.NewLine, an.OldLine); line > 0 {
 				where = fmt.Sprintf("%s:%d", where, line)
 			}
-			if an.Commit != "" {
-				where = "commit " + an.Commit[:min(len(an.Commit), 12)] + "  " + where
-			} else {
-				where = "earlier version  " + where
+			lead := []textSeg{seg(where+", written on "+from+"    ", colModified)}
+			if a.canGoTo(t) {
+				lead = append(lead, link("go there", func() { a.goToThread(t) }))
 			}
-			add()
-			add(seg(where, colModified))
-			rows = append(rows, a.threadRows(t, cols)...)
+			rows = append(rows, a.threadRows(t, cols, lead...)...)
 		}
 		if len(activity) > 0 {
 			heading("Activity")
@@ -377,6 +389,22 @@ func (a *App) infoRows(cols int) []*textRow {
 		return rows
 	}
 
+	// An earlier version, or two versions compared, start with a note
+	// on what the diff shows.
+	if title := a.rev.title(a.mr); title != "" {
+		add(seg(title, colForge))
+		if a.rev.compare != [2]int{} {
+			for _, line := range wrap("The files show the difference between the heads of the two versions. "+
+				"If the merge request was rebased in between, that includes the changes that the new base brought in.", cols) {
+				add(seg(line, colDim))
+			}
+		} else {
+			for _, line := range wrap("The files show this earlier version as a whole, with the comments that were written on it.", cols) {
+				add(seg(line, colDim))
+			}
+		}
+		add()
+	}
 	const date = "2006-01-02 15:04:05 -0700"
 	for i, hash := range a.rev.commits {
 		d, err := a.repo.Detail(hash)
@@ -538,7 +566,7 @@ func (a *App) layoutComposer(gtx C) D {
 // that cannot take comments.
 func (a *App) commentTarget(vi, side int) (forge.Target, string, bool) {
 	f := &a.file
-	if a.forge == nil || a.rev == nil || a.rev.scope == scopeNone || !f.changed || vi < 0 || vi >= len(f.vrows) {
+	if a.forge == nil || a.rev == nil || !a.rev.commentable || !f.changed || vi < 0 || vi >= len(f.vrows) {
 		return forge.Target{}, "", false
 	}
 	// lineOf returns the line of a list row on a side, counted from 1.

@@ -41,52 +41,128 @@ func openReview(r *repo.Repo, ref string) (forge.Forge, *forge.Review, error) {
 	if err := fetchReview(r, mr); err != nil {
 		return nil, nil, err
 	}
+	fetchVersions(r, mr)
 	return f, mr, nil
 }
 
 // fetchReview makes sure the head commit of a review is in the
 // repository. It runs git, so that the fetch uses the user's own
 // credentials and SSH setup.
+//
+// The ref of the review is fetched first. Where it does not hold the
+// head, as can be after a merge, the head is fetched by its hash.
 func fetchReview(r *repo.Repo, mr *forge.Review) error {
+	var failure error
+	for _, what := range []string{mr.FetchRef, mr.Head} {
+		if r.Resolves(mr.Head) {
+			return nil
+		}
+		cmd := exec.Command("git", "-C", r.Path(), "fetch", "--quiet", mr.Remote, what)
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			failure = fmt.Errorf("git fetch %s %s: %w", mr.Remote, what, err)
+		}
+	}
 	if r.Resolves(mr.Head) {
 		return nil
 	}
-	cmd := exec.Command("git", "-C", r.Path(), "fetch", "--quiet", mr.Remote, mr.FetchRef)
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git fetch %s %s: %w", mr.Remote, mr.FetchRef, err)
+	if failure == nil {
+		failure = fmt.Errorf("commit %s, the head of %s, is not in %s", mr.Head, mr.ID, mr.FetchRef)
 	}
-	if !r.Resolves(mr.Head) {
-		return fmt.Errorf("fetched %s, but it does not contain commit %s that %s reports as its head", mr.FetchRef, mr.Head, mr.ID)
+	return failure
+}
+
+// addThreadVersions makes sure that every state of the review that a
+// thread was written on is one of its versions. A forge may leave such a
+// state out of its list of versions. It goes before the listed ones,
+// since its date is not known.
+func addThreadVersions(mr *forge.Review) {
+	known := map[string]bool{}
+	for _, v := range mr.Versions {
+		known[v.Head] = true
 	}
-	return nil
+	var extra []forge.Version
+	for _, t := range mr.Threads {
+		if an := t.Anchor; an != nil && an.Commit == "" && an.Head != "" && an.Base != "" && !known[an.Head] {
+			known[an.Head] = true
+			extra = append(extra, forge.Version{Base: an.Base, Head: an.Head})
+		}
+	}
+	mr.Versions = append(extra, mr.Versions...)
+}
+
+// threadCommits returns the commits that threads on single commits were
+// written on.
+func threadCommits(mr *forge.Review) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range mr.Threads {
+		if an := t.Anchor; an != nil && an.Commit != "" && !seen[an.Commit] {
+			seen[an.Commit] = true
+			out = append(out, an.Commit)
+		}
+	}
+	return out
+}
+
+// fetchVersions fetches, by their hashes, the earlier versions of a
+// review and the commits that its threads were written on. It drops the
+// versions that the remote does not give out.
+func fetchVersions(r *repo.Repo, mr *forge.Review) {
+	addThreadVersions(mr)
+	var missing []string
+	for _, v := range mr.Versions {
+		for _, hash := range []string{v.Head, v.Base} {
+			if !r.Resolves(hash) {
+				missing = append(missing, hash)
+			}
+		}
+	}
+	for _, hash := range threadCommits(mr) {
+		if !r.Resolves(hash) {
+			missing = append(missing, hash)
+		}
+	}
+	// One hash that the remote refuses fails a whole fetch, so each is
+	// fetched on its own.
+	for _, hash := range missing {
+		if r.Resolves(hash) {
+			continue
+		}
+		if err := exec.Command("git", "-C", r.Path(), "fetch", "--quiet", mr.Remote, hash).Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "gitj: commit %.12s of %s could not be fetched: %v\n", hash, mr.ID, err)
+		}
+	}
+	kept := mr.Versions[:0]
+	for _, v := range mr.Versions {
+		if r.Resolves(v.Head) && r.Resolves(v.Base) {
+			kept = append(kept, v)
+		}
+	}
+	mr.Versions = kept
 }
 
 // Scopes of a review, which decide the threads that belong to it.
 const (
-	scopeNone   = iota // several commits, or commits outside the merge request
-	scopeReview        // the whole merge request
-	scopeCommit        // one commit of the merge request
+	scopeNone    = iota // several commits, or two versions compared
+	scopeReview         // the whole merge request in its current version
+	scopeVersion        // the whole merge request in an earlier version
+	scopeCommit         // one commit
 )
 
-// threads returns the threads that are attached to lines of the diff
-// that the review shows.
-func (rev *review) threads(mr *forge.Review) []*forge.Thread {
-	if mr == nil || rev.scope == scopeNone {
-		return nil
+// title names a review of the merge request as a whole: its current
+// version, an earlier one, or two versions compared. It is empty for a
+// review of commits.
+func (rev *review) title(mr *forge.Review) string {
+	switch {
+	case rev.compare != [2]int{}:
+		return fmt.Sprintf("%s version %d to version %d", mr.ID, rev.compare[0], rev.compare[1])
+	case rev.scope == scopeReview:
+		return "Merge request " + mr.ID
+	case rev.scope == scopeVersion:
+		return fmt.Sprintf("%s version %d", mr.ID, rev.version+1)
 	}
-	var out []*forge.Thread
-	for _, t := range mr.Threads {
-		a := t.Anchor
-		if a == nil || a.NewPath == "" {
-			continue
-		}
-		if rev.scope == scopeCommit && a.Commit == rev.commit ||
-			rev.scope == scopeReview && a.Commit == "" && a.Head == mr.Head {
-			out = append(out, t)
-		}
-	}
-	return out
+	return ""
 }
 
 // forgeDo runs an action on the forge in the background, then reloads the
@@ -100,7 +176,9 @@ func (a *App) forgeDo(label string, action func(ctx context.Context) error) {
 		var mr *forge.Review
 		if err == nil {
 			if mr, err = a.forge.Review(ctx); err == nil {
-				err = fetchReview(a.repo, mr)
+				if err = fetchReview(a.repo, mr); err == nil {
+					fetchVersions(a.repo, mr)
+				}
 			}
 		}
 		a.apply <- func() {
@@ -125,7 +203,7 @@ func (a *App) setMR(mr *forge.Review) {
 			a.err = err
 			return
 		}
-		a.selectMR()
+		a.selectVersion(len(mr.Versions)-1, false)
 		return
 	}
 	a.showThreads()
@@ -137,7 +215,62 @@ func (a *App) showThreads() {
 	if a.rev == nil {
 		return
 	}
+	if a.rev.diffs != nil && a.mr != nil {
+		a.rev.placed = placeThreads(a.repo, a.rev, a.mr)
+	}
 	a.tree.build(a.rev, a.mr)
 	a.openFile(a.file.path)
 	a.tree.reveal(a.file.path)
+}
+
+// canGoTo reports whether the diff that a thread was written on can be
+// shown: its version of the merge request or its commit is loaded.
+func (a *App) canGoTo(t *forge.Thread) bool {
+	_, version, commit := origin(a.mr, t)
+	_, loaded := a.history.rowOf[repo.ParseHash(commit)]
+	return version >= 0 || commit != "" && loaded
+}
+
+// goToThread shows a thread where it was written: it selects the version
+// of the merge request or the commit, and opens the file at the thread
+// once that review has loaded.
+func (a *App) goToThread(t *forge.Thread) {
+	_, version, commit := origin(a.mr, t)
+	a.jumpThread = t
+	if row, ok := a.history.rowOf[repo.ParseHash(commit)]; commit != "" && ok {
+		a.pickCommit(row, false, false)
+	} else if version >= 0 {
+		a.selectVersion(version, false)
+	} else {
+		a.jumpThread = nil
+	}
+}
+
+// finishJump opens the file of the thread that goToThread asked for and
+// scrolls to it.
+func (a *App) finishJump() {
+	t := a.jumpThread
+	a.jumpThread = nil
+	if t == nil {
+		return
+	}
+	for i, threads := range a.rev.placed {
+		for _, p := range threads {
+			if p.thread != t {
+				continue
+			}
+			a.openFile(a.rev.changes[i].Path)
+			a.tree.reveal(a.file.path)
+			f := &a.file
+			for vi, v := range f.vrows {
+				for _, q := range f.rowThreads(v) {
+					if q.thread == t {
+						f.scrollTo(vi - foldContext)
+						return
+					}
+				}
+			}
+			return
+		}
+	}
 }

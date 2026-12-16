@@ -250,7 +250,7 @@ func anchor(p *apiPosition, commit string) *forge.Anchor {
 		return &forge.Anchor{Commit: commit, Head: commit}
 	}
 	a := &forge.Anchor{
-		Commit: commit, Head: p.Head,
+		Commit: commit, Base: p.Base, Head: p.Head,
 		OldPath: p.OldPath, NewPath: p.NewPath,
 		OldLine: deref(p.OldLine), NewLine: deref(p.NewLine),
 	}
@@ -284,9 +284,10 @@ func (c *client) Review(ctx context.Context) (*forge.Review, error) {
 	// The newest version of the merge request has the commits that new
 	// comments must refer to. It is listed first.
 	var versions []struct {
-		Base  string `json:"base_commit_sha"`
-		Start string `json:"start_commit_sha"`
-		Head  string `json:"head_commit_sha"`
+		Base    string    `json:"base_commit_sha"`
+		Start   string    `json:"start_commit_sha"`
+		Head    string    `json:"head_commit_sha"`
+		Created time.Time `json:"created_at"`
 	}
 	if err := list(ctx, c, "versions", &versions); err != nil {
 		return nil, err
@@ -306,6 +307,16 @@ func (c *client) Review(ctx context.Context) (*forge.Review, error) {
 		Base: c.refs.Base, Head: c.refs.Head,
 		Remote: c.remote, FetchRef: "refs/merge-requests/" + c.iid + "/head",
 		Me: me.user(),
+	}
+
+	for i := len(versions) - 1; i >= 0; i-- {
+		v := versions[i]
+		if v.Head != "" && v.Base != "" {
+			r.Versions = append(r.Versions, forge.Version{Base: v.Base, Head: v.Head, Created: v.Created})
+		}
+	}
+	if n := len(r.Versions); n == 0 || r.Versions[n-1].Head != r.Head {
+		r.Versions = append(r.Versions, forge.Version{Base: r.Base, Head: r.Head})
 	}
 
 	var approvals struct {

@@ -90,11 +90,22 @@ type Review struct {
 	// Remote and FetchRef name where the head commit can be fetched from.
 	Remote, FetchRef string
 
+	// Versions lists the states that the review went through, one per
+	// push, from oldest to newest. The last one is the current state,
+	// with the same Base and Head as the review.
+	Versions []Version
+
 	Me        User
 	Approvers []User
 	Approved  bool // by Me
 
 	Threads []*Thread
+}
+
+// Version is the state of a review after one push.
+type Version struct {
+	Base, Head string
+	Created    time.Time
 }
 
 // Drafts counts the unpublished notes of the current user.
@@ -126,10 +137,10 @@ type Anchor struct {
 	// Commit is set when the thread belongs to the diff of one commit of
 	// the review. Otherwise it belongs to the diff of the whole review.
 	Commit string
-	// Head is the tip of the diff that the thread was written on. A
-	// thread on the whole review is outdated when Head is no longer the
-	// head of the review.
-	Head             string
+	// Base and Head are the commits of the diff that the thread was
+	// written on. The new side of that diff is the tree of Head and the
+	// old side the tree of Base.
+	Base, Head       string
 	OldPath, NewPath string
 	// OldLine and NewLine are the line of the thread on each side,
 	// counted from 1, or 0 for a side on which the line does not exist.
