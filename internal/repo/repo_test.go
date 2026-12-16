@@ -81,7 +81,8 @@ func TestLog(t *testing.T) {
 	for i, c := range h.Commits {
 		nodes[i].Parents = c.Parents
 	}
-	rows := graph.Layout(nodes, h.Mainline, true)
+	chain, owner := graph.Chains(nodes, h.Mainline)
+	rows := graph.Layout(nodes, chain, owner)
 	if !rows[4].Stub || rows[1].Stub {
 		t.Errorf("t1 = %+v, w1 = %+v, want t1 detached and w1 attached", rows[4], rows[1])
 	}

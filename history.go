@@ -11,6 +11,7 @@ import (
 	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -30,24 +31,42 @@ const (
 )
 
 type historyPanel struct {
-	hist  *repo.History
-	nodes []graph.Node
-	rows  []graph.Row
+	hist *repo.History
+	// nodes, chain and owns have one entry per loaded commit. chain and
+	// owner are the first-parent chains of the history, see graph.Chains.
+	nodes        []graph.Node
+	chain, owner []int
+	owns         []bool // the commit is a merge that brought in a branch
+
+	// collapsed hides the commits of merged branches, so that each merge
+	// is a single row. override lists the merges whose branch the user
+	// opened or closed against that setting.
+	collapsed bool
+	override  map[repo.Hash]bool
+
+	// display lists the commits that are shown, as indices into
+	// hist.Commits. rows and lanes are parallel to it, and pos is its
+	// inverse, with -1 for a hidden commit.
+	display []int
+	pos     []int
+	rows    []graph.Row
 	// lanes is the number of lanes that the graph occupies in each row.
 	// The text of a row starts right after its own part of the graph.
 	lanes []int
 
 	list   widget.List
-	clicks []widget.Clickable
+	clicks []widget.Clickable // one per commit
+	arrows []widget.Clickable // one per commit, used by merges that own a branch
 	more   widget.Clickable
 	copyID widget.Clickable // the commit ID in the header, which copies itself
+	toggle [2]widget.Clickable
 
-	// sel is the selected commit rows from newest to oldest, connected by
-	// parent links. selected flags the same rows.
+	// sel is the selected commits from newest to oldest, connected by
+	// parent links. selected flags the same commits.
 	sel      []int
 	selected []bool
-	anchor   int // row that a range selection extends from, or -1
-	cursor   int // row that the keyboard moves from
+	anchor   int // commit that a range selection extends from, or -1
+	cursor   int // commit that the keyboard moves from
 }
 
 // loadHistory reads the commit list and lays out its graph. The selection
@@ -63,19 +82,19 @@ func (a *App) loadHistory() error {
 	for i, c := range hist.Commits {
 		rowOf[c.Hash] = i
 	}
-	remap := func(row int) int {
-		if old == nil || row < 0 {
+	remap := func(i int) int {
+		if old == nil || i < 0 {
 			return -1
 		}
-		if i, ok := rowOf[old.Commits[row].Hash]; ok {
-			return i
+		if j, ok := rowOf[old.Commits[i].Hash]; ok {
+			return j
 		}
 		return -1
 	}
 	var sel []int
-	for _, row := range h.sel {
-		if i := remap(row); i >= 0 {
-			sel = append(sel, i)
+	for _, i := range h.sel {
+		if j := remap(i); j >= 0 {
+			sel = append(sel, j)
 		}
 	}
 	anchor, cursor := remap(h.anchor), max(remap(h.cursor), 0)
@@ -85,26 +104,107 @@ func (a *App) loadHistory() error {
 	for i, c := range hist.Commits {
 		h.nodes[i].Parents = c.Parents
 	}
-	h.rows = graph.Layout(h.nodes, hist.Mainline, true)
+	h.chain, h.owner = graph.Chains(h.nodes, hist.Mainline)
+	h.owns = make([]bool, len(h.nodes))
+	for _, merge := range h.owner {
+		if merge >= 0 {
+			h.owns[merge] = true
+		}
+	}
+	if h.override == nil {
+		h.override = map[repo.Hash]bool{}
+	}
+	h.clicks = make([]widget.Clickable, len(hist.Commits))
+	h.arrows = make([]widget.Clickable, len(hist.Commits))
+	h.cursor = cursor
+	h.setSelection(sel, anchor)
+	h.arrange()
+	return nil
+}
+
+// open reports whether the branch that merge commit i brought in is shown.
+func (h *historyPanel) open(i int) bool {
+	if open, ok := h.override[h.hist.Commits[i].Hash]; ok {
+		return open
+	}
+	return !h.collapsed
+}
+
+// arrange chooses the commits to show and lays out their graph.
+func (h *historyPanel) arrange() {
+	shown := make([]bool, len(h.owner)) // by chain
+	visible := func(i int) bool { return h.chain[i] < 0 || shown[h.chain[i]] }
+	// The merge that owns a chain is in a chain with a lower number.
+	for id, merge := range h.owner {
+		shown[id] = id == 0 || visible(merge) && h.open(merge)
+	}
+	h.display = h.display[:0]
+	h.pos = make([]int, len(h.nodes))
+	for i := range h.nodes {
+		h.pos[i] = -1
+		if visible(i) {
+			h.pos[i] = len(h.display)
+			h.display = append(h.display, i)
+		}
+	}
+	nodes := make([]graph.Node, len(h.display))
+	chain := make([]int, len(h.display))
+	for k, i := range h.display {
+		chain[k] = h.chain[i]
+		nodes[k].Parents = make([]int, len(h.nodes[i].Parents))
+		for j, p := range h.nodes[i].Parents {
+			nodes[k].Parents[j] = -1
+			if p >= 0 {
+				nodes[k].Parents[j] = h.pos[p]
+			}
+		}
+	}
+	owner := make([]int, len(h.owner))
+	for id, merge := range h.owner {
+		owner[id] = -1
+		if merge >= 0 {
+			owner[id] = h.pos[merge]
+		}
+	}
+	h.rows = graph.Layout(nodes, chain, owner)
 	h.lanes = make([]int, len(h.rows))
-	for i, r := range h.rows {
+	for k, r := range h.rows {
 		n := r.Lane
 		for _, edges := range [][]graph.Edge{r.Up, r.Pass, r.Down} {
 			for _, e := range edges {
 				n = max(n, e.Lane)
 			}
 		}
-		h.lanes[i] = min(n+1, maxLanes)
+		h.lanes[k] = min(n+1, maxLanes)
 	}
-	h.clicks = make([]widget.Clickable, len(hist.Commits))
-	h.cursor = cursor
-	h.setSelection(sel, anchor)
-	return nil
+	// A hidden cursor moves to the merge that hides it.
+	for len(h.pos) > 0 && h.pos[h.cursor] < 0 {
+		h.cursor = h.owner[h.chain[h.cursor]]
+	}
+}
+
+// setCollapsed shows or hides the commits of all merged branches.
+func (h *historyPanel) setCollapsed(collapsed bool) {
+	h.collapsed = collapsed
+	h.override = map[repo.Hash]bool{}
+	h.arrange()
+	if len(h.pos) > 0 {
+		scrollIntoView(&h.list, h.pos[h.cursor])
+	}
+}
+
+// setOpen shows or hides the branch that merge commit i brought in.
+func (h *historyPanel) setOpen(i int, open bool) {
+	if !h.owns[i] || h.open(i) == open {
+		return
+	}
+	h.override[h.hist.Commits[i].Hash] = open
+	h.arrange()
 }
 
 func (h *historyPanel) setSelection(sel []int, anchor int) {
 	h.sel, h.anchor = sel, anchor
-	h.selected = make([]bool, len(h.rows))
+	h.selected = make([]bool, len(h.hist.Commits))
 	for _, i := range sel {
 		h.selected[i] = true
 	}
@@ -133,8 +233,8 @@ func (a *App) selectCommits(sel []int, anchor int) {
 	a.startReview()
 }
 
-// pickCommit handles a click or a cursor move onto row i. With extend it
-// selects the commits between the anchor and i when a chain of parent
+// pickCommit handles a click or a cursor move onto commit i. With extend
+// it selects the commits between the anchor and i when a chain of parent
 // links connects them. With toggle, picking the only selected commit
 // clears the selection.
 func (a *App) pickCommit(i int, extend, toggle bool) {
@@ -155,13 +255,23 @@ func (a *App) pickCommit(i int, extend, toggle bool) {
 
 func (a *App) historyKey(name key.Name, shift bool) {
 	h := &a.history
-	delta, ok := motion(name, max(h.list.Position.Count-2, 1))
-	if !ok || len(h.rows) == 0 {
+	if len(h.display) == 0 {
 		return
 	}
-	i := min(max(h.cursor+delta, 0), len(h.rows)-1)
-	a.pickCommit(i, shift, false)
-	scrollIntoView(&h.list, i)
+	switch name {
+	case key.NameRightArrow, "L":
+		h.setOpen(h.cursor, true)
+	case key.NameLeftArrow, "H":
+		h.setOpen(h.cursor, false)
+	default:
+		delta, ok := motion(name, max(h.list.Position.Count-2, 1))
+		if !ok {
+			return
+		}
+		k := min(max(h.pos[h.cursor]+delta, 0), len(h.display)-1)
+		a.pickCommit(h.display[k], shift, false)
+		scrollIntoView(&h.list, k)
+	}
 }
 
 func (a *App) loadMore() {
@@ -173,28 +283,21 @@ func (a *App) loadMore() {
 
 func (a *App) layoutHistory(gtx C) D {
 	h := &a.history
-	for i := range h.clicks {
-		for {
-			click, ok := h.clicks[i].Update(gtx)
-			if !ok {
-				break
-			}
-			a.focus = panelHistory
-			a.pickCommit(i, click.Modifiers.Contain(key.ModShift), true)
-		}
-	}
 	if h.more.Clicked(gtx) {
 		a.loadMore()
 	}
-	count := len(h.rows)
+	count := len(h.display)
 	if h.hist.Truncated {
 		count++
 	}
-	return panel(gtx, a.focus == panelHistory,
+	// Clicks are collected while the visible rows are laid out and
+	// applied afterwards, because they change what the rows show.
+	var apply func()
+	d := panel(gtx, a.focus == panelHistory,
 		func(gtx C) D {
-			title := fmt.Sprintf("%d commits", len(h.rows))
+			title := fmt.Sprintf("%d commits", len(h.nodes))
 			if n := len(h.sel); n > 0 {
-				title = fmt.Sprintf("%d of %d commits selected", n, len(h.rows))
+				title = fmt.Sprintf("%d of %d commits selected", n, len(h.nodes))
 			}
 			if a.err != nil {
 				return a.label(a.err.Error(), colDeleted).Layout(gtx)
@@ -211,23 +314,52 @@ func (a *App) layoutHistory(gtx C) D {
 							return h.copyID.Layout(gtx, a.code(id, colFg).Layout)
 						})
 					}),
+					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+					layout.Rigid(func(gtx C) D {
+						active := 0
+						if h.collapsed {
+							active = 1
+						}
+						return layout.Inset{Right: 16}.Layout(gtx, func(gtx C) D {
+							return a.toggle(gtx, &h.toggle, [2]string{"Branches", "Merges only"}, active,
+								func(i int) { h.setCollapsed(i == 1) })
+						})
+					}),
 				)
 			}
 			return a.historyColumns(gtx, 0, description,
 				a.label("Author", colDim).Layout, a.label("Date", colDim).Layout)
 		},
 		func(gtx C) D {
-			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, i int) D {
-				if i == len(h.rows) {
+			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
+				if k == len(h.display) {
 					return material.Clickable(gtx, &h.more, func(gtx C) D {
 						l := a.label(fmt.Sprintf("Load %d more commits", a.limit), colAccent)
 						return layout.Inset{Left: laneSpacing + 18, Top: 4, Bottom: 4}.Layout(gtx, l.Layout)
 					})
 				}
-				return a.commitRow(gtx, i)
+				i := h.display[k]
+				for {
+					click, ok := h.clicks[i].Update(gtx)
+					if !ok {
+						break
+					}
+					extend := click.Modifiers.Contain(key.ModShift)
+					apply = func() { a.pickCommit(i, extend, true) }
+				}
+				if h.arrows[i].Clicked(gtx) {
+					apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
+				}
+				return a.commitRow(gtx, k)
 			})
 		},
 	)
+	if apply != nil {
+		a.focus = panelHistory
+		apply()
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return d
 }
 
 // historyColumns lays out one history row: a left inset for the graph,
@@ -245,10 +377,12 @@ func (a *App) historyColumns(gtx C, left unit.Dp, description, author, date layo
 	})
 }
 
-func (a *App) commitRow(gtx C, i int) D {
+// commitRow lays out row k of the history list.
+func (a *App) commitRow(gtx C, k int) D {
 	h := &a.history
-	graphWidth := laneSpacing*unit.Dp(h.lanes[i]) + 10
+	i := h.display[k]
 	c := h.hist.Commits[i]
+	graphWidth := laneSpacing*unit.Dp(h.lanes[k]) + 10
 	return material.Clickable(gtx, &h.clicks[i], func(gtx C) D {
 		return layout.Background{}.Layout(gtx,
 			func(gtx C) D {
@@ -260,12 +394,17 @@ func (a *App) commitRow(gtx C, i int) D {
 					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
 				}
 				defer clip.Rect{Max: image.Pt(gtx.Dp(graphWidth), size.Y)}.Push(gtx.Ops).Pop()
-				drawGraph(gtx, h.rows[i], size.Y)
+				drawGraph(gtx, h.rows[k], size.Y)
 				return D{Size: size}
 			},
 			func(gtx C) D {
 				description := func(gtx C) D {
-					children := make([]layout.FlexChild, 0, len(c.Refs)+1)
+					children := make([]layout.FlexChild, 0, len(c.Refs)+2)
+					if h.owns[i] {
+						children = append(children, layout.Rigid(func(gtx C) D {
+							return h.arrows[i].Layout(gtx, func(gtx C) D { return arrow(gtx, true, h.open(i)) })
+						}))
+					}
 					for _, r := range c.Refs {
 						children = append(children, layout.Rigid(func(gtx C) D { return a.refChip(gtx, r) }))
 					}

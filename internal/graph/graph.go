@@ -2,6 +2,8 @@
 // merged branches from the commits they forked from.
 package graph
 
+import "sort"
+
 // Node is one commit. Nodes are given in display order, children before
 // parents.
 type Node struct {
@@ -33,38 +35,72 @@ type Row struct {
 	Down []Edge
 }
 
-// Layout assigns a lane to every commit. The mainline is the first-parent
-// chain of the commit at row tip, and it always occupies lane 0.
+// Chains splits the ancestors of the commit at row tip into first-parent
+// chains. Chain 0 is the mainline, the first-parent chain of the tip. Every
+// other chain is a branch that a merge commit brought in: it starts at a
+// later parent of that merge and follows first parents until it reaches a
+// commit that already belongs to a chain.
 //
-// With detach set, a commit that is merged into the mainline but is not on
-// it loses its links to parents that are on the mainline or that were
-// themselves merged directly into the mainline. Each merged branch then
-// hangs off its merge commit, while unmerged branches keep their fork point.
-func Layout(nodes []Node, tip int, detach bool) []Row {
-	spine := make([]bool, len(nodes))
-	mergedTip := make([]bool, len(nodes))
-	merged := make([]bool, len(nodes))
-	if tip >= 0 && tip < len(nodes) {
-		for i := tip; i >= 0; i = firstParent(nodes[i]) {
-			spine[i] = true
-			for _, p := range nodes[i].Parents[min(1, len(nodes[i].Parents)):] {
-				if p >= 0 {
-					mergedTip[p] = true
+// chain holds the chain number of each row, or -1 for a commit that is
+// not an ancestor of the tip. owner holds, for each chain, the row of the
+// merge that brought it in, or -1 for the mainline.
+//
+// Chains nearer the mainline are formed first, and among the merges of one
+// chain the oldest goes first. A branch that was merged, developed further
+// and merged again therefore splits into one chain per merge.
+func Chains(nodes []Node, tip int) (chain, owner []int) {
+	chain = make([]int, len(nodes))
+	for i := range chain {
+		chain[i] = -1
+	}
+	if tip < 0 || tip >= len(nodes) {
+		return chain, nil
+	}
+	// follow assigns the unclaimed first-parent chain from row i.
+	follow := func(i, id int) (rows []int) {
+		for ; i >= 0 && chain[i] < 0; i = firstParent(nodes[i]) {
+			chain[i] = id
+			rows = append(rows, i)
+		}
+		return rows
+	}
+	owner = []int{-1}
+	for level := follow(tip, 0); len(level) > 0; {
+		var next []int
+		sort.Ints(level)
+		for k := len(level) - 1; k >= 0; k-- {
+			merge := level[k]
+			for _, p := range nodes[merge].Parents[min(1, len(nodes[merge].Parents)):] {
+				if p >= 0 && chain[p] < 0 {
+					next = append(next, follow(p, len(owner))...)
+					owner = append(owner, merge)
 				}
 			}
 		}
-		// Parents always come after their children, so one forward pass
-		// marks every ancestor of the tip.
-		merged[tip] = true
-		for i := tip; i < len(nodes); i++ {
-			if merged[i] {
-				for _, p := range nodes[i].Parents {
-					if p >= 0 {
-						merged[p] = true
-					}
-				}
-			}
+		level = next
+	}
+	return chain, owner
+}
+
+// Layout assigns a lane to every commit, given the chains from Chains. The
+// mainline always occupies lane 0.
+//
+// Merged branches are detached from the commits they forked from: a commit
+// in a chain keeps the link to its first parent only within the chain, and
+// a merge keeps the link to a later parent only when that parent starts
+// the chain the merge brought in. Each merged branch then hangs off its
+// merge commit, at any depth of nesting. Commits outside every chain are
+// unmerged work and keep all their links.
+func Layout(nodes []Node, chain, owner []int) []Row {
+	// keep reports whether the link from row i to its k-th parent p is drawn.
+	keep := func(i, k, p int) bool {
+		switch {
+		case chain[i] < 0:
+			return true
+		case k == 0:
+			return chain[p] == chain[i]
 		}
+		return chain[p] > 0 && owner[chain[p]] == i
 	}
 
 	rows := make([]Row, len(nodes))
@@ -87,7 +123,7 @@ func Layout(nodes []Node, tip int, detach bool) []Row {
 	}
 	for i, n := range nodes {
 		r := &rows[i]
-		r.Mainline = spine[i]
+		r.Mainline = chain[i] == 0
 		for j, want := range lanes {
 			if want == i {
 				r.Up = append(r.Up, Edge{j, colors[j]})
@@ -95,7 +131,7 @@ func Layout(nodes []Node, tip int, detach bool) []Row {
 			}
 		}
 		switch {
-		case spine[i]:
+		case r.Mainline:
 			r.Lane = 0
 		case len(r.Up) > 0:
 			r.Lane = r.Up[0].Lane
@@ -108,9 +144,8 @@ func Layout(nodes []Node, tip int, detach bool) []Row {
 				r.Pass = append(r.Pass, Edge{j, colors[j]})
 			}
 		}
-		cut := detach && merged[i] && !spine[i]
-		for _, p := range n.Parents {
-			if p < 0 || cut && (spine[p] || mergedTip[p]) {
+		for k, p := range n.Parents {
+			if p < 0 || !keep(i, k, p) {
 				continue
 			}
 			j := r.Lane

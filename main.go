@@ -92,6 +92,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string) (*App,
 	a.tree.list.Axis = layout.Vertical
 	a.file.list.Axis = layout.Vertical
 	a.file.split = true
+	a.tree.changedOnly = true
 	a.tree.userOpen = map[string]bool{}
 	if err := a.loadHistory(); err != nil {
 		return nil, err
@@ -257,6 +258,8 @@ func (a *App) key(name key.Name, shift bool) {
 		a.file.setSplit(!a.file.split)
 	case "C":
 		a.tree.setChangedOnly(!a.tree.changedOnly)
+	case "B":
+		a.history.setCollapsed(!a.history.collapsed)
 	case "N":
 		a.file.nextChange(1)
 	case "P":
@@ -325,18 +328,20 @@ Mouse:
   click the commit hash   copy it (a range copies as from..to)
   click a "moved" label   jump to the other end of the moved block
   click a fold            show the hidden unchanged lines
+  click a merge's arrow   show or hide the commits of the branch it merged
   shift-wheel             scroll code sideways
 
 Keys:
   Tab, shift-Tab          move focus between the history, tree and file panels
   up, down, j, k          move within the focused panel (shift extends the commit range)
   PageUp, PageDown, Home, End
-  left, right, h, l       close or open a directory, or scroll code sideways
+  left, right, h, l       close or open a merge's branch or a directory, or scroll code sideways
   Enter                   open a file or toggle a directory
   n, p                    next or previous change in the file
   ], [                    next or previous changed file
   v                       switch between side-by-side and combined
   c                       switch between all files and changed files
+  b                       show or hide the commits of merged branches
   Escape                  clear the commit selection
 `
 

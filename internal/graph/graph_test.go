@@ -24,6 +24,11 @@ var history = []Node{
 	{[]int{9}}, {[]int{9}}, {[]int{10}}, {nil},
 }
 
+func layout(nodes []Node, tip int) []Row {
+	chain, owner := Chains(nodes, tip)
+	return Layout(nodes, chain, owner)
+}
+
 // shape is a Row without colors.
 type shape struct {
 	Lane           int
@@ -43,7 +48,7 @@ func shapeOf(r Row) shape {
 }
 
 func TestLayoutDetached(t *testing.T) {
-	rows := Layout(history, 0, true)
+	rows := layout(history, 0)
 	want := []shape{
 		{Lane: 0, Mainline: true, Down: []int{0, 1}},
 		{Lane: 1, Up: []int{1}, Pass: []int{0}, Down: []int{1}},
@@ -75,17 +80,6 @@ func TestLayoutDetached(t *testing.T) {
 	}
 }
 
-func TestLayoutAttached(t *testing.T) {
-	rows := Layout(history, 0, false)
-	if got := shapeOf(rows[3]); got.Stub || !reflect.DeepEqual(got.Down, []int{1}) {
-		t.Errorf("b1 = %+v, want a line down lane 1 to its fork point", got)
-	}
-	// M2 is the fork point of b1 and the first parent of M1.
-	if got := shapeOf(rows[4]); !reflect.DeepEqual(got.Up, []int{0, 1}) {
-		t.Errorf("M2.Up = %v, want [0 1]", got.Up)
-	}
-}
-
 // A branch merged twice: the second round continues from a tip that the
 // first merge already brought into the mainline.
 //
@@ -97,7 +91,7 @@ func TestLayoutAttached(t *testing.T) {
 //	5 s1 root
 func TestLayoutDetachesFromMergedTip(t *testing.T) {
 	nodes := []Node{{[]int{2, 1}}, {[]int{3}}, {[]int{5, 3}}, {[]int{4}}, {[]int{5}}, {nil}}
-	rows := Layout(nodes, 0, true)
+	rows := layout(nodes, 0)
 	if !rows[1].Stub {
 		t.Errorf("b3 = %+v, want a stub because b2 was already merged", rows[1])
 	}
@@ -106,8 +100,59 @@ func TestLayoutDetachesFromMergedTip(t *testing.T) {
 	}
 }
 
+// A branch that has a branch of its own merged into it, and that also
+// merged the mainline into itself.
+//
+//	0 M   parents 7, 1      mainline merges topic
+//	1 t3  parent 2
+//	2 tm  parents 5, 3      topic merges sub
+//	3 u2  parent 4
+//	4 u1  parent 5          sub forked from t1
+//	5 t1  parents 6, 7      topic merged the mainline into itself
+//	6 t0  parent 8          topic forked from s0
+//	7 s1  parent 8
+//	8 s0  root
+func TestLayoutNested(t *testing.T) {
+	nodes := []Node{
+		{[]int{7, 1}}, {[]int{2}}, {[]int{5, 3}}, {[]int{4}}, {[]int{5}},
+		{[]int{6, 7}}, {[]int{8}}, {[]int{8}}, {nil},
+	}
+	chain, owner := Chains(nodes, 0)
+	if want := []int{0, 1, 1, 2, 2, 1, 1, 0, 0}; !reflect.DeepEqual(chain, want) {
+		t.Errorf("chain = %v, want %v", chain, want)
+	}
+	if want := []int{-1, 0, 2}; !reflect.DeepEqual(owner, want) {
+		t.Errorf("owner = %v, want %v", owner, want)
+	}
+	rows := Layout(nodes, chain, owner)
+	want := []shape{
+		{Lane: 0, Mainline: true, Down: []int{0, 1}},
+		{Lane: 1, Up: []int{1}, Pass: []int{0}, Down: []int{1}},
+		{Lane: 1, Up: []int{1}, Pass: []int{0}, Down: []int{1, 2}},
+		{Lane: 2, Up: []int{2}, Pass: []int{0, 1}, Down: []int{2}},
+		{Lane: 2, Up: []int{2}, Pass: []int{0, 1}, Stub: true},
+		{Lane: 1, Up: []int{1}, Pass: []int{0}, Down: []int{1}},
+		{Lane: 1, Up: []int{1}, Pass: []int{0}, Stub: true},
+		{Lane: 0, Mainline: true, Up: []int{0}, Down: []int{0}},
+		{Lane: 0, Mainline: true, Up: []int{0}},
+	}
+	for i := range want {
+		if got := shapeOf(rows[i]); !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("row %d = %+v, want %+v", i, got, want[i])
+		}
+	}
+}
+
+// A commit that is not an ancestor of the tip keeps its links.
+func TestLayoutUnmergedKeepsLinks(t *testing.T) {
+	rows := layout(history, 0)
+	if got := shapeOf(rows[8]); got.Stub || !reflect.DeepEqual(got.Down, []int{1}) {
+		t.Errorf("wip = %+v, want a line down to its fork point", got)
+	}
+}
+
 func TestLayoutMissingParent(t *testing.T) {
-	rows := Layout([]Node{{[]int{1}}, {[]int{-1}}}, 0, true)
+	rows := layout([]Node{{[]int{1}}, {[]int{-1}}}, 0)
 	if !rows[1].Stub || !rows[1].Mainline {
 		t.Errorf("row 1 = %+v, want a mainline stub", rows[1])
 	}

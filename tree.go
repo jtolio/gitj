@@ -9,6 +9,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -119,7 +120,7 @@ func (t *treePanel) flatten() {
 	var walk func(nodes []*node)
 	walk = func(nodes []*node) {
 		for _, n := range nodes {
-			if t.changedOnly && !n.changed {
+			if t.filtered() && !n.changed {
 				continue
 			}
 			t.visible = append(t.visible, n)
@@ -130,6 +131,12 @@ func (t *treePanel) flatten() {
 	}
 	walk(t.roots)
 	t.cursor = min(t.cursor, max(len(t.visible)-1, 0))
+}
+
+// filtered reports whether the tree shows only changed files. A review
+// without changes shows every file, since the filter would leave nothing.
+func (t *treePanel) filtered() bool {
+	return t.changedOnly && t.changes > 0
 }
 
 func (t *treePanel) setChangedOnly(on bool) {
@@ -224,37 +231,39 @@ var statusColors = map[byte]uint32{'M': 0xe2c08d, 'R': 0xe2c08d, 'A': 0x73c991, 
 
 func (a *App) layoutTree(gtx C) D {
 	t := &a.tree
-	for i, n := range t.visible {
-		if n.click.Clicked(gtx) {
-			a.focus = panelTree
-			t.cursor = i
-			a.activate(n)
-			break // activate may have rebuilt t.visible
-		}
-	}
-	return panel(gtx, a.focus == panelTree,
+	// A click is noted while the visible rows are laid out and applied
+	// afterwards, because it changes the rows.
+	clicked := -1
+	d := panel(gtx, a.focus == panelTree,
 		func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Flexed(1, a.label(fmt.Sprintf("Files, %d changed", t.changes), colDim).Layout),
 				layout.Rigid(func(gtx C) D {
 					active := 0
-					if t.changedOnly {
+					if t.filtered() {
 						active = 1
 					}
-					d, clicked := a.toggle(gtx, &t.toggle, [2]string{"All", "Changed"}, active)
-					if clicked >= 0 {
-						t.setChangedOnly(clicked == 1)
-					}
-					return d
+					return a.toggle(gtx, &t.toggle, [2]string{"All", "Changed"}, active,
+						func(i int) { t.setChangedOnly(i == 1) })
 				}),
 			)
 		},
 		func(gtx C) D {
 			return material.List(a.th, &t.list).Layout(gtx, len(t.visible), func(gtx C, i int) D {
+				if t.visible[i].click.Clicked(gtx) {
+					clicked = i
+				}
 				return a.treeRow(gtx, i, t.visible[i])
 			})
 		},
 	)
+	if clicked >= 0 {
+		a.focus = panelTree
+		t.cursor = clicked
+		a.activate(t.visible[clicked])
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return d
 }
 
 func (a *App) treeRow(gtx C, i int, n *node) D {
@@ -283,7 +292,7 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 			func(gtx C) D {
 				return layout.Inset{Left: unit.Dp(6 + 14*n.depth), Right: 14, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return arrow(gtx, n) }),
+						layout.Rigid(func(gtx C) D { return arrow(gtx, n.dir, n.open) }),
 						layout.Flexed(1, a.label(n.name, col).Layout),
 						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
 					)
@@ -293,13 +302,13 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 	})
 }
 
-// arrow draws the expand marker of a directory, and leaves the same space
-// empty for a file.
-func arrow(gtx C, n *node) D {
+// arrow draws a marker that points down when open and right when closed.
+// Without show it only takes up the same space.
+func arrow(gtx C, show, open bool) D {
 	size := image.Pt(gtx.Dp(14), gtx.Dp(14))
-	if n.dir {
+	if show {
 		pt := func(x, y float32) f32.Point {
-			if !n.open {
+			if !open {
 				x, y = y, x
 			}
 			return f32.Pt(x*gtx.Metric.PxPerDp, y*gtx.Metric.PxPerDp)

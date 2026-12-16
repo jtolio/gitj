@@ -53,6 +53,7 @@ type filePanel struct {
 	list    widget.List
 	scrollX int // horizontal scroll in pixels
 	clicks  map[int]*widget.Clickable
+	clicked int // key of the element clicked in this frame, or -1
 	nav     int // list row that the last jump to a change went to
 
 	// The lines from targetLo up to targetHi on one side are marked as the
@@ -355,22 +356,28 @@ const (
 	clickChipNew
 )
 
-func (f *filePanel) click(vi, kind int) *widget.Clickable {
+// click returns the clickable for one element of a list row, and notes
+// in f.clicked when it was clicked.
+func (f *filePanel) click(gtx C, vi, kind int) *widget.Clickable {
 	k := vi*4 + kind
 	c := f.clicks[k]
 	if c == nil {
 		c = new(widget.Clickable)
 		f.clicks[k] = c
 	}
+	if c.Clicked(gtx) {
+		f.clicked = k
+	}
 	return c
 }
 
 func (a *App) layoutFile(gtx C) D {
 	f := &a.file
-	for k, c := range f.clicks {
-		if !c.Clicked(gtx) {
-			continue
-		}
+	f.clicked = -1
+	d := a.layoutFilePanel(gtx)
+	// A click is noted while the visible rows are laid out and applied
+	// afterwards, because it changes the rows.
+	if k := f.clicked; k >= 0 {
 		a.focus = panelFile
 		v := f.vrows[k/4]
 		switch k % 4 {
@@ -384,8 +391,13 @@ func (a *App) layoutFile(gtx C) D {
 		case clickChipNew:
 			a.jump(f.chips[sideNew][v.new], sideNew)
 		}
-		break // the click changed the rows that the other keys refer to
+		gtx.Execute(op.InvalidateCmd{})
 	}
+	return d
+}
+
+func (a *App) layoutFilePanel(gtx C) D {
+	f := &a.file
 	return panel(gtx, a.focus == panelFile,
 		func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
@@ -405,11 +417,8 @@ func (a *App) layoutFile(gtx C) D {
 					if f.split {
 						active = 1
 					}
-					d, clicked := a.toggle(gtx, &f.toggle, [2]string{"Combined", "Side by side"}, active)
-					if clicked >= 0 && (clicked == 1) != f.split {
-						f.setSplit(clicked == 1)
-					}
-					return d
+					return a.toggle(gtx, &f.toggle, [2]string{"Combined", "Side by side"}, active,
+						func(i int) { f.setSplit(i == 1) })
 				}),
 			)
 		},
@@ -447,7 +456,8 @@ func (a *App) fileRow(gtx C, vi int) D {
 	gtx.Constraints = layout.Exact(size)
 	switch {
 	case v.fold > 0:
-		return f.click(vi, clickFold).Layout(gtx, func(gtx C) D {
+		return f.click(gtx, vi, clickFold).Layout(gtx, func(gtx C) D {
+			pointer.CursorPointer.Add(gtx.Ops)
 			fillRect(gtx, image.Rectangle{Max: size}, colRowFold)
 			text := fmt.Sprintf("⋯ %d unchanged lines ⋯", v.fold)
 			return layout.Center.Layout(gtx, a.label(text, colDim).Layout)
@@ -599,7 +609,8 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 			kind = clickChipNew
 		}
 		m := op.Record(gtx.Ops)
-		d := f.click(vi, kind).Layout(unbounded(gtx), func(gtx C) D {
+		d := f.click(gtx, vi, kind).Layout(unbounded(gtx), func(gtx C) D {
+			pointer.CursorPointer.Add(gtx.Ops)
 			return layout.Background{}.Layout(gtx, fill(colMoveChip), func(gtx C) D {
 				l := a.label(s.chip.text, rgb(0xffffff))
 				l.TextSize = a.th.TextSize * 0.85

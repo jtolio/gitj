@@ -10,6 +10,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/font/gofont"
 	"gioui.org/font/opentype"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -43,6 +44,7 @@ var (
 	colHandle    = rgb(0x35373b)
 	colSelected  = rgb(0x2d4f7c)
 	colCursor    = rgb(0x37373d)
+	colHover     = rgb(0x45474d)
 	colModified  = rgb(0xe2c08d)
 	colAdded     = rgb(0x73c991)
 	colDeleted   = rgb(0xf14c4c)
@@ -160,21 +162,27 @@ func panel(gtx C, focused bool, header, body layout.Widget) D {
 	)
 }
 
-// toggle draws a two-segment switch. It reports the segment that was
-// clicked, or -1.
-func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, labels [2]string, active int) (D, int) {
-	clicked := -1
+// toggle draws a two-segment switch. A click on the inactive segment
+// calls set before the switch is drawn, so that it shows the new state in
+// the same frame.
+func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, labels [2]string, active int, set func(int)) D {
 	for i := range clicks {
-		if clicks[i].Clicked(gtx) {
-			clicked = i
+		if clicks[i].Clicked(gtx) && i != active {
+			set(i)
+			active = i
+			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 	segment := func(i int) layout.FlexChild {
 		return layout.Rigid(func(gtx C) D {
 			return clicks[i].Layout(gtx, func(gtx C) D {
+				pointer.CursorPointer.Add(gtx.Ops)
 				bg, fg := colBg, colDim
-				if i == active {
+				switch {
+				case i == active:
 					bg, fg = colSelected, rgb(0xffffff)
+				case clicks[i].Hovered():
+					bg, fg = colHover, colFg
 				}
 				return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
 					return layout.Inset{Left: 8, Right: 8, Top: 1, Bottom: 1}.Layout(gtx, a.label(labels[i], fg).Layout)
@@ -182,7 +190,7 @@ func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, labels [2]string, activ
 			})
 		})
 	}
-	return layout.Flex{}.Layout(gtx, segment(0), segment(1)), clicked
+	return layout.Flex{}.Layout(gtx, segment(0), segment(1))
 }
 
 // scrollIntoView adjusts a list so that item i is visible.
