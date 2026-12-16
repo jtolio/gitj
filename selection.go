@@ -253,6 +253,11 @@ func (a *App) selectionEvent(gtx C, e pointer.Event) {
 			_, s.head = f.locate(e.Position, a.cell, s.side)
 		}
 	case pointer.Release, pointer.Cancel:
+		// A finished selection is offered for a paste with the middle
+		// button.
+		if s.dragging && e.Kind == pointer.Release {
+			setPrimary(f.selectedText())
+		}
 		s.dragging = false
 	}
 }

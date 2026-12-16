@@ -139,6 +139,10 @@ A changed file is shown as a diff, side by side or combined.
   or drag in it to scroll.
 - Drag over code to select it, and ctrl-C to copy. In the side-by-side view a
   selection stays on the side where it started.
+- A selection, in the code or in the hash in the history header, is also
+  offered as the primary selection, which a middle click pastes in other
+  programs. This needs `wl-copy` (from wl-clipboard) on Wayland, or `xclip` or
+  `xsel` on X11.
 - Right-click for a menu to copy, to select all, or to copy the file path.
 
 Files are colored by language where [chroma](https://github.com/alecthomas/chroma)

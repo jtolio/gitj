@@ -79,6 +79,7 @@ type historyPanel struct {
 	arrows    []widget.Clickable // one per commit, used by merges that own a branch
 	more      widget.Clickable
 	idText    widget.Selectable // the commit ID in the header
+	idPrimary primaryText       // the selection in the commit ID, for the primary selection
 	copyID    widget.Clickable  // the button that copies the commit ID
 	copied    time.Time         // when the commit ID was last copied
 	// refresh and submit are the buttons that act on the merge request.
@@ -506,7 +507,15 @@ func (a *App) layoutHistory(gtx C) D {
 						// with ctrl-C, like any text.
 						l := a.code(id, colFg)
 						l.State, l.SelectionColor = &h.idText, colSelected
-						return layout.Inset{Left: 16, Right: 8}.Layout(gtx, l.Layout)
+						d := layout.Inset{Left: 16, Right: 8}.Layout(gtx, l.Layout)
+						// Text selected in the ID is offered for a paste
+						// with the middle button. The selection is read
+						// after the layout, which applies this frame's
+						// clicks to it.
+						if due := h.idPrimary.update(h.idText.SelectedText(), gtx.Now); !due.IsZero() {
+							gtx.Execute(op.InvalidateCmd{At: due})
+						}
+						return d
 					}),
 					layout.Rigid(func(gtx C) D { return a.button(gtx, &h.copyID, copyLabel, false) }),
 					// The actions on the merge request stand with the other

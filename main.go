@@ -529,6 +529,7 @@ Mouse:
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged
   drag over code          select it, then ctrl-C copies it (shift-click extends)
+  middle-click elsewhere  paste what was last selected in gitj (needs wl-copy, xclip or xsel)
   right-click             menu to copy the selection, a path, or a commit's hash or subject,
                           and in a merge request to comment on a line or on the selected lines
   double-click a line     comment on it (merge request)

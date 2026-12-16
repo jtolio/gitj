@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"gioui.org/f32"
 
@@ -148,5 +149,32 @@ func TestWrapParts(t *testing.T) {
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("wrapParts(%q, %d) gives %q, want %q", tt.text, tt.cols, got, tt.want)
 		}
+	}
+}
+
+// A selection is offered as the primary selection once it has rested,
+// and only once.
+func TestPrimaryText(t *testing.T) {
+	start := time.Unix(1000, 0)
+	var p primaryText
+	if due := p.update("", start); !due.IsZero() || p.sent {
+		t.Errorf("empty selection: due %v, sent %v", due, p.sent)
+	}
+	// The selection grows during a drag, which restarts the wait.
+	if due := p.update("ab", start); !due.Equal(start.Add(primaryDelay)) {
+		t.Errorf("new selection due at %v", due)
+	}
+	later := start.Add(primaryDelay / 2)
+	if due := p.update("abc", later); !due.Equal(later.Add(primaryDelay)) || p.sent {
+		t.Errorf("grown selection due at %v, sent %v", due, p.sent)
+	}
+	// Nothing is installed under this name, so offering it does nothing.
+	t.Setenv("PATH", t.TempDir())
+	rested := later.Add(primaryDelay)
+	if due := p.update("abc", rested); !due.IsZero() || !p.sent {
+		t.Errorf("rested selection: due %v, sent %v", due, p.sent)
+	}
+	if due := p.update("abc", rested.Add(time.Hour)); !due.IsZero() {
+		t.Errorf("selection offered twice, due %v", due)
 	}
 }

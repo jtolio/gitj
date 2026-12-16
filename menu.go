@@ -118,6 +118,7 @@ func (a *App) fileMenu(pos f32.Point) {
 			}
 			side, _ := f.locate(pos, a.cell, -2)
 			f.sel = selection{side: side, placed: true, head: textPos{len(f.vrows) - 1, math.MaxInt32}}
+			setPrimary(f.selectedText())
 		}},
 	)
 	if !f.info {
