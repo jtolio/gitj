@@ -461,6 +461,7 @@ Mouse:
   drag over code          select it, then ctrl-C copies it (shift-click extends)
   right-click             menu to copy the selection, a path, or a commit's hash or subject,
                           and in a merge request to comment on a line or on the selected lines
+  double-click a line     comment on it (merge request)
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
 

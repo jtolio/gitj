@@ -145,13 +145,21 @@ func (a *App) layoutMenu(gtx C) {
 	window := gtx.Constraints.Max
 	m.scrim.Layout(gtx, func(gtx C) D { return D{Size: window} })
 
+	// Every item is as wide as the widest label, so that their
+	// backgrounds line up.
+	width := gtx.Dp(150)
+	for _, item := range m.items {
+		measure := op.Record(gtx.Ops)
+		width = max(width, a.label(item.label, colFg).Layout(unbounded(gtx)).Size.X+gtx.Dp(24))
+		measure.Stop()
+	}
 	rec := op.Record(gtx.Ops)
 	d := layout.Background{}.Layout(unbounded(gtx), fill(colHover), func(gtx C) D {
 		return layout.UniformInset(1).Layout(gtx, func(gtx C) D {
 			rows := make([]layout.FlexChild, len(m.items))
 			for i, item := range m.items {
 				rows[i] = layout.Rigid(func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Dp(150)
+					gtx.Constraints.Min.X = width
 					return m.clicks[i].Layout(gtx, func(gtx C) D {
 						bg, fg := colPanelHead, colFg
 						switch {

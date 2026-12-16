@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"strings"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/key"
@@ -149,6 +150,9 @@ func (f *filePanel) selectedText() string {
 	return strings.Join(lines, "\n")
 }
 
+// doubleClick is the longest time between the presses of a double click.
+const doubleClick = 400 * time.Millisecond
+
 // selectionEvent updates the selection from a pointer event in the list.
 func (a *App) selectionEvent(gtx C, e pointer.Event) {
 	f := &a.file
@@ -161,6 +165,19 @@ func (a *App) selectionEvent(gtx C, e pointer.Event) {
 		}
 		if e.Buttons != pointer.ButtonPrimary || len(f.vrows) == 0 {
 			return
+		}
+		// A second press on the same row within a moment is a double
+		// click, which starts a comment on that line.
+		side, at := f.locate(e.Position, a.cell, -2)
+		double := at.vi == f.pressedRow && e.Time-f.pressedAt < doubleClick
+		f.pressedRow, f.pressedAt = at.vi, e.Time
+		if double {
+			if target, title, ok := a.commentTarget(at.vi, side); ok {
+				f.pressedRow = -1
+				a.commentOn(target, title)
+				gtx.Execute(op.InvalidateCmd{}) // show the comment box now
+				return
+			}
 		}
 		a.focus = panelFile
 		// The commit hash gives up the keyboard, so that ctrl-C copies code.

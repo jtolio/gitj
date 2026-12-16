@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"gioui.org/io/event"
@@ -78,10 +79,14 @@ type filePanel struct {
 	clicks  map[int]*widget.Clickable
 	clicked int // key of the element clicked in this frame, or -1
 
-	sel      selection
-	rowWidth int // width of a list row in pixels, as last laid out
-	pad      int // space left of the line numbers in pixels
-	nav      int // list row that the last jump to a change went to
+	sel selection
+	// pressedRow and pressedAt are the list row and the time of the last
+	// press, to tell a double click.
+	pressedRow int
+	pressedAt  time.Duration
+	rowWidth   int // width of a list row in pixels, as last laid out
+	pad        int // space left of the line numbers in pixels
+	nav        int // list row that the last jump to a change went to
 
 	// The lines from targetLo up to targetHi on one side are marked as the
 	// destination of the last jump to the other end of a move.

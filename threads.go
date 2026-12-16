@@ -26,8 +26,13 @@ import (
 // description of a merge request.
 type textRow struct {
 	segs []textSeg
-	bg   color.NRGBA // background of the row, or zero for none
-	bar  color.NRGBA // marker at the left edge of the text, or zero
+	// card is set for a row of a comment thread. The rows of a thread
+	// together are drawn as one bordered box, set off from the code.
+	// top and bottom mark its first and last row. rule marks an empty
+	// row that separates two comments with a line through its middle.
+	card              bool
+	top, bottom, rule bool
+	bar               color.NRGBA // marker at the left edge of the box, or zero
 }
 
 // textSeg is a run of text in one color. A segment with an action is a
@@ -55,9 +60,11 @@ func link(text string, action func()) textSeg {
 }
 
 var (
-	colThread = rgb(0x262a33)
-	colForge  = rgb(0xff9e64)
-	colDraft  = rgb(0xe2c08d)
+	colThread       = rgb(0x2c313c)
+	colThreadBorder = rgb(0x5a6377)
+	colThreadRule   = rgb(0x3d4453)
+	colForge        = rgb(0xff9e64)
+	colDraft        = rgb(0xe2c08d)
 )
 
 // wrap breaks text into lines of at most cols characters, at spaces
@@ -91,11 +98,24 @@ func (a *App) drawTextRow(gtx C, vi, width int, r *textRow) {
 	adv, h := a.cell.advance, a.cell.height
 	defer clip.Rect{Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
 	x0 := int(f.codeX(f.cols(), adv))
-	if r.bg.A != 0 {
-		fillRect(gtx, image.Rect(x0-int(2*adv), 0, width, h), r.bg)
-	}
-	if r.bar.A != 0 {
-		fillRect(gtx, image.Rect(x0-int(2*adv), 0, x0-int(2*adv)+gtx.Dp(3), h), r.bar)
+	if r.card {
+		// The box starts left of the text and stops short of the edge.
+		left, right, line := x0-int(2*adv), width-int(2*adv), gtx.Dp(1)
+		fillRect(gtx, image.Rect(left, 0, right, h), colThread)
+		fillRect(gtx, image.Rect(left, 0, left+line, h), colThreadBorder)
+		fillRect(gtx, image.Rect(right-line, 0, right, h), colThreadBorder)
+		if r.top {
+			fillRect(gtx, image.Rect(left, 0, right, line), colThreadBorder)
+		}
+		if r.rule {
+			fillRect(gtx, image.Rect(left+line, h/2, right-line, h/2+line), colThreadRule)
+		}
+		if r.bottom {
+			fillRect(gtx, image.Rect(left, h-line, right, h), colThreadBorder)
+		}
+		if r.bar.A != 0 {
+			fillRect(gtx, image.Rect(left+line, 0, left+line+gtx.Dp(3), h), r.bar)
+		}
 	}
 	defer op.Offset(image.Pt(x0-f.scrollX, 0)).Push(gtx.Ops).Pop()
 	if from, to, ok := f.selectedCols(vi, -1); ok {
@@ -171,7 +191,12 @@ func (a *App) threadRows(t *forge.Thread, cols int) []*textRow {
 	var rows []*textRow
 	bar := colForge
 	add := func(segs ...textSeg) {
-		rows = append(rows, &textRow{segs: segs, bg: colThread, bar: bar})
+		rows = append(rows, &textRow{segs: segs, card: true, bar: bar})
+	}
+	// boxed closes the box and puts an empty row above and below it.
+	boxed := func() []*textRow {
+		rows[0].top, rows[len(rows)-1].bottom = true, true
+		return append(append([]*textRow{{}}, rows...), &textRow{})
 	}
 	var notes []*forge.Note
 	for _, n := range t.Notes {
@@ -187,7 +212,7 @@ func (a *App) threadRows(t *forge.Thread, cols int) []*textRow {
 		add(seg("✓ resolved  ", colAdded), seg(notes[0].Author.Name+": ", colDim), seg(first, colDim),
 			seg(fmt.Sprintf("  (%d)  ", len(notes)), colDim),
 			link("show", func() { a.threadOpen[t.ID] = true; a.redrawThreads() }))
-		return rows
+		return boxed()
 	}
 	for i, n := range notes {
 		bar = colForge
@@ -218,6 +243,10 @@ func (a *App) threadRows(t *forge.Thread, cols int) []*textRow {
 				head = append(head, link("delete", func() { a.confirmDelete = n; a.redrawThreads() }))
 			}
 		}
+		if i > 0 {
+			add()
+			rows[len(rows)-1].rule = true
+		}
 		add(head...)
 		for _, line := range wrap(n.Body, cols-2) {
 			add(seg("  "+line, colFg))
@@ -239,9 +268,11 @@ func (a *App) threadRows(t *forge.Thread, cols int) []*textRow {
 		if t.Resolved {
 			foot = append(foot, seg("    ", colDim), link("hide", func() { delete(a.threadOpen, t.ID); a.redrawThreads() }))
 		}
+		add()
+		rows[len(rows)-1].rule = true
 		add(foot...)
 	}
-	return rows
+	return boxed()
 }
 
 // redrawThreads rebuilds the rows of the file panel in place.
@@ -307,7 +338,6 @@ func (a *App) infoRows(cols int) []*textRow {
 				if t.Notes[0].System {
 					activity = append(activity, t.Notes[0])
 				} else {
-					add()
 					rows = append(rows, a.threadRows(t, cols)...)
 				}
 			}
@@ -417,8 +447,21 @@ func (a *App) deleteNote(t *forge.Thread, n *forge.Note) {
 	a.forgeDo("Deleting comment", func(ctx context.Context) error { return a.forge.Delete(ctx, t, n) })
 }
 
+// submitReview asks before it publishes the drafts, because others are
+// notified of them and they cannot be taken back.
 func (a *App) submitReview() {
-	a.forgeDo("Submitting review", a.forge.Submit)
+	n := a.mr.Drafts()
+	if n == 0 {
+		return
+	}
+	label := fmt.Sprintf("Publish %d draft comments", n)
+	if n == 1 {
+		label = "Publish 1 draft comment"
+	}
+	a.openMenu(
+		menuItem{label, func(C) { a.forgeDo("Submitting review", a.forge.Submit) }},
+		menuItem{"Cancel", func(C) {}},
+	)
 }
 
 func (a *App) refreshMR() {
@@ -453,21 +496,7 @@ func (a *App) layoutComposer(gtx C) D {
 	}
 	button := func(click *widget.Clickable, label string, primary bool) layout.FlexChild {
 		return layout.Rigid(func(gtx C) D {
-			return layout.Inset{Right: 8}.Layout(gtx, func(gtx C) D {
-				return click.Layout(gtx, func(gtx C) D {
-					pointer.CursorPointer.Add(gtx.Ops)
-					bg, fg := colBg, colFg
-					switch {
-					case click.Hovered():
-						bg = colHover
-					case primary:
-						bg = colSelected
-					}
-					return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
-						return layout.Inset{Left: 10, Right: 10, Top: 3, Bottom: 3}.Layout(gtx, a.label(label, fg).Layout)
-					})
-				})
-			})
+			return layout.Inset{Right: 8}.Layout(gtx, func(gtx C) D { return a.button(gtx, click, label, primary) })
 		})
 	}
 	return layout.Background{}.Layout(gtx, fill(colPanelHead), func(gtx C) D {

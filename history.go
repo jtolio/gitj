@@ -430,30 +430,20 @@ func (a *App) layoutHistory(gtx C) D {
 						l.State, l.SelectionColor = &h.idText, colSelected
 						return layout.Inset{Left: 16, Right: 8}.Layout(gtx, l.Layout)
 					}),
-					layout.Rigid(func(gtx C) D {
-						return h.copyID.Layout(gtx, func(gtx C) D {
-							pointer.CursorPointer.Add(gtx.Ops)
-							bg, fg := colBg, colDim
-							if h.copyID.Hovered() || copyLabel == "copied" {
-								bg, fg = colHover, colFg
-							}
-							return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
-								return layout.Inset{Left: 8, Right: 8, Top: 1, Bottom: 1}.Layout(gtx, a.label(copyLabel, fg).Layout)
-							})
-						})
-					}),
-					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+					layout.Rigid(func(gtx C) D { return a.button(gtx, &h.copyID, copyLabel, false) }),
+					// The actions on the merge request stand with the other
+					// button, apart from the switches at the right.
 					layout.Rigid(func(gtx C) D {
 						if a.mr == nil {
 							return D{}
 						}
-						// Actions on the merge request under review.
-						children := []layout.FlexChild{a.headerButton(&h.refresh, "Refresh", a.refreshMR)}
+						children := []layout.FlexChild{a.headerButton(&h.refresh, "Refresh", false, a.refreshMR)}
 						if n := a.mr.Drafts(); n > 0 {
-							children = append(children, a.headerButton(&h.submit, fmt.Sprintf("Submit review (%d)", n), a.submitReview))
+							children = append(children, a.headerButton(&h.submit, fmt.Sprintf("Submit review (%d)", n), true, a.submitReview))
 						}
-						return layout.Flex{}.Layout(gtx, children...)
+						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D { return layout.Flex{}.Layout(gtx, children...) })
 					}),
+					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
 					layout.Rigid(func(gtx C) D {
 						active := 0
 						if h.collapsed {
@@ -697,22 +687,11 @@ func drawGraph(gtx C, r graph.Row, height int) {
 }
 
 // headerButton lays out a small button that runs an action.
-func (a *App) headerButton(click *widget.Clickable, label string, action func()) layout.FlexChild {
+func (a *App) headerButton(click *widget.Clickable, label string, primary bool, action func()) layout.FlexChild {
 	return layout.Rigid(func(gtx C) D {
 		if click.Clicked(gtx) {
 			action()
 		}
-		return layout.Inset{Right: 8}.Layout(gtx, func(gtx C) D {
-			return click.Layout(gtx, func(gtx C) D {
-				pointer.CursorPointer.Add(gtx.Ops)
-				bg, fg := colBg, colDim
-				if click.Hovered() {
-					bg, fg = colHover, colFg
-				}
-				return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
-					return layout.Inset{Left: 8, Right: 8, Top: 1, Bottom: 1}.Layout(gtx, a.label(label, fg).Layout)
-				})
-			})
-		})
+		return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D { return a.button(gtx, click, label, primary) })
 	})
 }

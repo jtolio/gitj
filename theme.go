@@ -36,18 +36,19 @@ func rgb(c uint32) color.NRGBA {
 }
 
 var (
-	colBg        = rgb(0x1e1f22)
-	colFg        = rgb(0xd4d4d4)
-	colDim       = rgb(0x8b8b8b)
-	colAccent    = rgb(0x6cb6ff)
-	colPanelHead = rgb(0x2a2b2f)
-	colHandle    = rgb(0x35373b)
-	colSelected  = rgb(0x2d4f7c)
-	colCursor    = rgb(0x37373d)
-	colHover     = rgb(0x45474d)
-	colModified  = rgb(0xe2c08d)
-	colAdded     = rgb(0x73c991)
-	colDeleted   = rgb(0xf14c4c)
+	colBg           = rgb(0x1e1f22)
+	colFg           = rgb(0xd4d4d4)
+	colDim          = rgb(0x8b8b8b)
+	colAccent       = rgb(0x6cb6ff)
+	colPanelHead    = rgb(0x2a2b2f)
+	colHandle       = rgb(0x35373b)
+	colSelected     = rgb(0x2d4f7c)
+	colCursor       = rgb(0x37373d)
+	colHover        = rgb(0x45474d)
+	colButtonBorder = rgb(0x7a8296)
+	colModified     = rgb(0xe2c08d)
+	colAdded        = rgb(0x73c991)
+	colDeleted      = rgb(0xf14c4c)
 
 	colRowRemoved   = rgb(0x4b1818)
 	colRowAdded     = rgb(0x1e3a1e)
@@ -192,7 +193,38 @@ func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, labels [2]string, activ
 			})
 		})
 	}
-	return layout.Flex{}.Layout(gtx, segment(0), segment(1))
+	// A frame around both segments shows that they are one switch.
+	return layout.Background{}.Layout(gtx, fill(colHandle), func(gtx C) D {
+		return layout.UniformInset(1).Layout(gtx, func(gtx C) D {
+			return layout.Flex{}.Layout(gtx, segment(0), segment(1))
+		})
+	})
+}
+
+// button draws a button that performs an action. It is rounded and
+// outlined, to tell it from the segments of a toggle, which only change
+// what is shown. A primary button is filled.
+func (a *App) button(gtx C, click *widget.Clickable, label string, primary bool) D {
+	return click.Layout(gtx, func(gtx C) D {
+		pointer.CursorPointer.Add(gtx.Ops)
+		return layout.Background{}.Layout(gtx,
+			func(gtx C) D {
+				box := clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, gtx.Dp(9))
+				switch {
+				case primary && click.Hovered():
+					paint.FillShape(gtx.Ops, rgb(0x3f8f5f), box.Op(gtx.Ops))
+				case primary:
+					paint.FillShape(gtx.Ops, rgb(0x2f6f4a), box.Op(gtx.Ops))
+				case click.Hovered():
+					paint.FillShape(gtx.Ops, colHover, box.Op(gtx.Ops))
+				}
+				paint.FillShape(gtx.Ops, colButtonBorder, clip.Stroke{Path: box.Path(gtx.Ops), Width: float32(gtx.Dp(1))}.Op())
+				return D{Size: gtx.Constraints.Min}
+			},
+			func(gtx C) D {
+				return layout.Inset{Left: 10, Right: 10, Top: 1, Bottom: 1}.Layout(gtx, a.label(label, colFg).Layout)
+			})
+	})
 }
 
 // scrollIntoView adjusts a list so that item i is visible.
