@@ -97,7 +97,9 @@ merged keep the line to their fork point.
 
 Each row shows the author with their address, and the date and time the commit
 was written. "Refresh", or the `r` or F5 key, reads the commits and refs from
-disk again, for example after a commit or a fetch in another terminal.
+disk again, for example after a commit or a fetch in another terminal. A
+refresh only adds commits: those shown before stay in the graph, also after an
+amend or a rebase has left them without a branch.
 
 The selection defines a diff: from the first parent of the oldest selected
 commit to the newest selected commit. Selecting a merge commit on the mainline

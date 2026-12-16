@@ -95,18 +95,27 @@ type historyPanel struct {
 	cursor   int           // commit that the keyboard moves from
 }
 
-// loadHistory reads the commit list and lays out its graph. The selection
-// is kept for commits that are still listed.
+// loadHistory reads the commit list and lays out its graph. It keeps the
+// commits that are listed already, and the selection.
 func (a *App) loadHistory() error {
-	var versions []string // heads of the versions of the merge request
+	// Besides the commits that the starting point leads to, the history
+	// holds the heads of the versions of the merge request and the commits
+	// that comments were written on.
+	var extra []string
 	if a.mr != nil {
 		for _, v := range a.mr.Versions {
-			versions = append(versions, v.Head)
+			extra = append(extra, v.Head)
 		}
-		// Commits that comments were written on are shown as well.
-		versions = append(versions, threadCommits(a.mr)...)
+		extra = append(extra, threadCommits(a.mr)...)
 	}
-	hist, err := a.repo.Log(a.limit, a.all, a.revision, versions...)
+	// A reload only adds commits. Those shown before stay, also when no
+	// branch leads to them any longer, as after an amend or a rebase.
+	if a.history.hist != nil {
+		for _, c := range a.history.hist.Commits {
+			extra = append(extra, c.Hash.String())
+		}
+	}
+	hist, err := a.repo.Log(a.limit, a.all, a.revision, extra...)
 	if err != nil {
 		return err
 	}
