@@ -90,6 +90,10 @@ func (f *filePanel) locate(pos f32.Point, cell cellMetrics, side int) (int, text
 // for a row without a line there.
 func (f *filePanel) rowText(v vrow, side int) (string, bool) {
 	switch {
+	case v.text != nil:
+		// Text rows span both sides, so they belong to a selection only
+		// when rows hold one line each.
+		return v.text.String(), side < 0
 	case v.fold > 0:
 		return "", false
 	case side == sideOld && v.old >= 0:

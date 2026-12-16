@@ -72,7 +72,10 @@ type historyPanel struct {
 	idText    widget.Selectable // the commit ID in the header
 	copyID    widget.Clickable  // the button that copies the commit ID
 	copied    time.Time         // when the commit ID was last copied
-	toggle    [2]widget.Clickable
+	// refresh and submit are the buttons that act on the merge request.
+	refresh, submit widget.Clickable
+	dismiss         widget.Clickable // the error message, which a click removes
+	toggle          [2]widget.Clickable
 
 	// sel is the selected commits from newest to oldest, connected by
 	// parent links. selected flags the same commits.
@@ -394,8 +397,17 @@ func (a *App) layoutHistory(gtx C) D {
 			if n := len(h.sel); n > 0 {
 				title = fmt.Sprintf("%d of %d commits selected", n, len(h.nodes))
 			}
+			if a.status != "" {
+				title = a.status
+			}
+			if h.dismiss.Clicked(gtx) {
+				a.err = nil
+			}
 			if a.err != nil {
-				return a.label(a.err.Error(), colDeleted).Layout(gtx)
+				return h.dismiss.Layout(gtx, func(gtx C) D {
+					pointer.CursorPointer.Add(gtx.Ops)
+					return a.label(a.err.Error()+"   (click to dismiss)", colDeleted).Layout(gtx)
+				})
 			}
 			id, full := h.selectionID()
 			if h.copyID.Clicked(gtx) {
@@ -431,6 +443,17 @@ func (a *App) layoutHistory(gtx C) D {
 						})
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+					layout.Rigid(func(gtx C) D {
+						if a.mr == nil {
+							return D{}
+						}
+						// Actions on the merge request under review.
+						children := []layout.FlexChild{a.headerButton(&h.refresh, "Refresh", a.refreshMR)}
+						if n := a.mr.Drafts(); n > 0 {
+							children = append(children, a.headerButton(&h.submit, fmt.Sprintf("Submit review (%d)", n), a.submitReview))
+						}
+						return layout.Flex{}.Layout(gtx, children...)
+					}),
 					layout.Rigid(func(gtx C) D {
 						active := 0
 						if h.collapsed {
@@ -671,4 +694,25 @@ func drawGraph(gtx C, r graph.Row, height int) {
 	center := image.Pt(int(x), height/2)
 	dot := image.Rectangle{Min: center.Sub(image.Pt(radius, radius)), Max: center.Add(image.Pt(radius, radius))}
 	paint.FillShape(gtx.Ops, laneColors[r.Color%len(laneColors)], clip.Ellipse(dot).Op(gtx.Ops))
+}
+
+// headerButton lays out a small button that runs an action.
+func (a *App) headerButton(click *widget.Clickable, label string, action func()) layout.FlexChild {
+	return layout.Rigid(func(gtx C) D {
+		if click.Clicked(gtx) {
+			action()
+		}
+		return layout.Inset{Right: 8}.Layout(gtx, func(gtx C) D {
+			return click.Layout(gtx, func(gtx C) D {
+				pointer.CursorPointer.Add(gtx.Ops)
+				bg, fg := colBg, colDim
+				if click.Hovered() {
+					bg, fg = colHover, colFg
+				}
+				return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
+					return layout.Inset{Left: 8, Right: 8, Top: 1, Bottom: 1}.Layout(gtx, a.label(label, fg).Layout)
+				})
+			})
+		})
+	})
 }

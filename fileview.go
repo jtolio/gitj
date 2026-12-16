@@ -7,7 +7,6 @@ import (
 	"math"
 	"path"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"gioui.org/io/event"
@@ -20,6 +19,7 @@ import (
 	"gioui.org/widget/material"
 
 	"gitj/internal/diff"
+	"gitj/internal/forge"
 )
 
 const (
@@ -34,8 +34,23 @@ const (
 type filePanel struct {
 	path, title string
 	notice      string // shown in place of content
-	info        bool   // the panel shows commit details, not a file
-	pending     bool   // the diff of this file is still being computed
+	// info is set when the panel shows the details of commits or of the
+	// merge request, not a file. infoRows renders them.
+	info     bool
+	infoRows func(cols int) []*textRow
+	// changed is set for a file that the review changed, which can take
+	// comments. oldPath and newPath are its paths on each side.
+	changed          bool
+	oldPath, newPath string
+	// threads holds the comment threads on the file by side and line.
+	// threadRows renders one as text rows.
+	threads    map[[2]int][]*forge.Thread
+	threadRows func(t *forge.Thread, cols int) []*textRow
+	// advance is the width of a character. builtWidth is the row width
+	// that the text rows were wrapped for.
+	advance    float32
+	builtWidth int
+	pending    bool // the diff of this file is still being computed
 
 	old, new     []string
 	oldHL, newHL [][]span
@@ -77,8 +92,9 @@ type filePanel struct {
 // vrow is one row of the list. It shows a fold, or the old side of one
 // diff row, the new side of another, or both.
 type vrow struct {
-	old, new int // indices into rows, -1 for none
-	fold     int // number of hidden rows starting at row old, or 0
+	old, new int      // indices into rows, -1 for none
+	fold     int      // number of hidden rows starting at row old, or 0
+	text     *textRow // set for a row of text between the code rows
 }
 
 type moveChip struct {
@@ -102,6 +118,7 @@ func (a *App) openFile(name string) {
 	}
 	*f = filePanel{path: name, title: name, split: f.split, showAll: f.showAll,
 		toggle: f.toggle, foldToggle: f.foldToggle, list: f.list, scrollX: f.scrollX,
+		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.threadRows,
 		expanded: map[int]bool{}}
 	if name == "" || a.rev == nil {
 		return
@@ -124,6 +141,8 @@ func (a *App) openFile(name string) {
 		f.old, f.new, f.rows, f.added, f.removed = d.Old, d.New, d.Rows, d.Added, d.Removed
 		f.oldHL, f.newHL = highlight(c.OldPath, f.old), highlight(c.Path, f.new)
 		f.chips = moveChips(a.rev, i, f.rows)
+		f.changed, f.oldPath, f.newPath = true, c.OldPath, c.Path
+		f.threads = a.fileThreads(c)
 	} else {
 		content, err := a.repo.Content(a.rev.files[name])
 		if err != nil {
@@ -189,7 +208,30 @@ func (f *filePanel) rebuild() {
 	f.vrows = f.vrows[:0]
 	f.clicks = map[int]*widget.Clickable{}
 	f.sel = selection{}
+	f.builtWidth = f.rowWidth
+	// Text is wrapped to the width of the panel, less a margin.
+	cols := 100
+	if f.advance > 0 && f.rowWidth > 0 {
+		cols = max(int(float32(f.rowWidth)/f.advance)-14, 30)
+	}
 	f.plain = true
+	if f.info {
+		for _, r := range f.infoRows(cols) {
+			f.vrows = append(f.vrows, vrow{old: -1, new: -1, text: r})
+		}
+		f.minimap = f.minimap[:0]
+		return
+	}
+	// pinned reports whether a line carries a thread, which keeps it out
+	// of a fold.
+	pinned := func(lo, hi int) bool {
+		for k := lo; k < hi && len(f.threads) > 0; k++ {
+			if len(f.threads[[2]int{sideNew, f.rows[k].New}]) > 0 {
+				return true
+			}
+		}
+		return false
+	}
 	for _, r := range f.rows {
 		if r.Kind != diff.Context {
 			f.plain = false
@@ -210,7 +252,7 @@ func (f *filePanel) rebuild() {
 			if j < len(rows) {
 				hi -= foldContext
 			}
-			if f.plain || f.showAll || hi-lo < minFold || f.expanded[lo] {
+			if f.plain || f.showAll || hi-lo < minFold || f.expanded[lo] || pinned(lo, hi) {
 				lo, hi = j, j
 			}
 			for k := i; k < j; k++ {
@@ -269,6 +311,24 @@ func (f *filePanel) rebuild() {
 		}
 		i = j
 	}
+	// Threads follow the row of the line they are on.
+	if len(f.threads) > 0 {
+		code := f.vrows
+		f.vrows = nil
+		shown := map[*forge.Thread]bool{}
+		for _, v := range code {
+			f.vrows = append(f.vrows, v)
+			for _, t := range f.rowThreads(v) {
+				if shown[t] {
+					continue
+				}
+				shown[t] = true
+				for _, r := range f.threadRows(t, cols) {
+					f.vrows = append(f.vrows, vrow{old: -1, new: -1, text: r})
+				}
+			}
+		}
+	}
 	f.minimap = f.minimap[:0]
 	for vi, v := range f.vrows {
 		old, new := f.mapColors(v)
@@ -286,6 +346,9 @@ func (f *filePanel) rebuild() {
 // find returns the list row that shows diff row r on the given side.
 func (f *filePanel) find(r, side int) int {
 	for vi, v := range f.vrows {
+		if v.text != nil {
+			continue
+		}
 		if v.fold > 0 {
 			if r >= v.old && r < v.old+v.fold {
 				return vi
@@ -299,10 +362,12 @@ func (f *filePanel) find(r, side int) int {
 
 // top returns the diff row and side shown at the top of the list.
 func (f *filePanel) top() (row, side int) {
-	if i := f.list.Position.First; i < len(f.vrows) {
+	// Rows of text have no diff row, so the first code row from the top
+	// of the list counts.
+	for i := f.list.Position.First; i < len(f.vrows); i++ {
 		if v := f.vrows[i]; v.old >= 0 {
 			return v.old, sideOld
-		} else {
+		} else if v.new >= 0 {
 			return v.new, sideNew
 		}
 	}
@@ -339,6 +404,9 @@ type mapRun struct {
 func (f *filePanel) mapColors(v vrow) (old, new color.NRGBA) {
 	if v.fold > 0 {
 		return
+	}
+	if v.text != nil {
+		return v.text.bar, v.text.bar // a comment thread
 	}
 	side := func(row, side int) color.NRGBA {
 		if row < 0 {
@@ -418,7 +486,7 @@ func (a *App) layoutMinimap(gtx C) D {
 
 func (f *filePanel) isChange(vi int) bool {
 	v := f.vrows[vi]
-	return v.fold == 0 && (v.old < 0 || v.new < 0 || f.rows[v.old].Kind != diff.Context)
+	return v.fold == 0 && v.text == nil && (v.old < 0 || v.new < 0 || f.rows[v.old].Kind != diff.Context)
 }
 
 // nextChange scrolls to the next or previous block of changed lines.
@@ -475,17 +543,21 @@ func (a *App) jump(c moveChip, fromSide int) {
 	}
 }
 
-// Keys of filePanel.clicks: the list row times 4 plus one of these.
+// Keys of filePanel.clicks: the list row times clickKinds plus one of
+// these. clickAction and the kinds after it are the links of a text row,
+// in order.
 const (
 	clickFold = iota
 	clickChipOld
 	clickChipNew
+	clickAction
+	clickKinds = 16
 )
 
 // click returns the clickable for one element of a list row, and notes
 // in f.clicked when it was clicked.
 func (f *filePanel) click(gtx C, vi, kind int) *widget.Clickable {
-	k := vi*4 + kind
+	k := vi*clickKinds + kind
 	c := f.clicks[k]
 	if c == nil {
 		c = new(widget.Clickable)
@@ -505,8 +577,10 @@ func (a *App) layoutFile(gtx C) D {
 	// afterwards, because it changes the rows.
 	if k := f.clicked; k >= 0 {
 		a.focus = panelFile
-		v := f.vrows[k/4]
-		switch k % 4 {
+		v := f.vrows[k/clickKinds]
+		switch kind := k % clickKinds; kind {
+		default:
+			v.text.segs[kind-clickAction].action()
 		case clickFold:
 			row, side := f.top()
 			f.expanded[v.old] = true
@@ -524,6 +598,11 @@ func (a *App) layoutFile(gtx C) D {
 
 func (a *App) layoutFilePanel(gtx C) D {
 	f := &a.file
+	// Text rows are wrapped to the width of the panel.
+	if f.rowWidth != f.builtWidth && (f.info || len(f.threads) > 0) {
+		f.advance = a.cell.advance
+		a.redrawThreads()
+	}
 	return panel(gtx, a.focus == panelFile,
 		func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
@@ -562,6 +641,19 @@ func (a *App) layoutFilePanel(gtx C) D {
 			)
 		},
 		func(gtx C) D {
+			if a.compose != nil {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Flexed(1, a.layoutFileBody), layout.Rigid(a.layoutComposer))
+			}
+			return a.layoutFileBody(gtx)
+		},
+	)
+}
+
+func (a *App) layoutFileBody(gtx C) D {
+	f := &a.file
+	{
+		{
 			message := f.notice
 			if f.path == "" {
 				message = "Select a file in the tree. Press ? for the list of controls."
@@ -599,8 +691,8 @@ func (a *App) layoutFilePanel(gtx C) D {
 				return list(gtx)
 			}
 			return layout.Flex{}.Layout(gtx, layout.Flexed(1, list), layout.Rigid(a.layoutMinimap))
-		},
-	)
+		}
+	}
 }
 
 func (a *App) fileRow(gtx C, vi int) D {
@@ -610,6 +702,8 @@ func (a *App) fileRow(gtx C, vi int) D {
 	gtx.Constraints = layout.Exact(size)
 	f.rowWidth, f.pad = size.X, gtx.Dp(6)
 	switch {
+	case v.text != nil:
+		a.drawTextRow(gtx, vi, size.X, v.text)
 	case v.fold > 0:
 		return f.click(gtx, vi, clickFold).Layout(gtx, func(gtx C) D {
 			pointer.CursorPointer.Add(gtx.Ops)
@@ -801,56 +895,18 @@ func (a *App) drawText(gtx C, x float32, s string, c color.NRGBA) {
 // reviewed commits. No file can have this path.
 const infoPath = "\x00commits"
 
-// openInfo shows the header and the message of every reviewed commit.
+// openInfo shows the merge request, or the header and the message of
+// every reviewed commit.
 func (a *App) openInfo() {
 	f := &a.file
-	f.info = true
-	f.title = "Commit message"
-	if n := len(a.rev.commits); n > 1 {
+	f.info, f.infoRows = true, a.infoRows
+	switch n := len(a.rev.commits); {
+	case a.rev.scope == scopeReview:
+		f.title = "Merge request " + a.mr.ID
+	case n > 1:
 		f.title = fmt.Sprintf("%d commit messages", n)
+	default:
+		f.title = "Commit message"
 	}
-	add := func(text string, spans ...span) {
-		if len(spans) == 0 {
-			spans = []span{{0, len(text), colFg}}
-		}
-		f.new = append(f.new, text)
-		f.newHL = append(f.newHL, spans)
-	}
-	// field adds a line with a dimmed label in a fixed column.
-	field := func(label, value string) {
-		text := fmt.Sprintf("%-11s%s", label, value)
-		add(text, span{0, 11, colDim}, span{11, len(text), colFg})
-	}
-	const date = "2006-01-02 15:04:05 -0700"
-	for i, hash := range a.rev.commits {
-		d, err := a.repo.Detail(hash)
-		if err != nil {
-			f.notice = err.Error()
-			return
-		}
-		if i > 0 {
-			add("")
-		}
-		add("commit "+d.Hash.String(), span{0, 7 + len(d.Hash.String()), colModified})
-		for _, p := range d.Parents {
-			field("Parent:", p.String())
-		}
-		field("Author:", fmt.Sprintf("%s <%s>", d.Author.Name, d.Author.Email))
-		field("Date:", d.Author.When.Format(date))
-		if c, a := d.Committer, d.Author; c.Name != a.Name || c.Email != a.Email || !c.When.Equal(a.When) {
-			field("Committer:", fmt.Sprintf("%s <%s>", d.Committer.Name, d.Committer.Email))
-			field("Committed:", d.Committer.When.Format(date))
-		}
-		add("")
-		for _, line := range diff.Lines(strings.TrimRight(d.Message, "\n")) {
-			add("    " + line)
-		}
-	}
-	f.old, f.oldHL = f.new, f.newHL
-	f.rows = make([]diff.Row, len(f.new))
-	for i := range f.rows {
-		f.rows[i] = diff.Row{Old: i, New: i}
-	}
-	f.digits = 0
 	f.rebuild()
 }

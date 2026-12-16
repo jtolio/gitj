@@ -332,7 +332,7 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 							if n.threads == 0 {
 								return D{}
 							}
-							return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("%d\u2709", n.threads), refColors[repo.RefForge]).Layout)
+							return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("[%d]", n.threads), refColors[repo.RefForge]).Layout)
 						}),
 						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
 					)

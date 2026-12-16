@@ -1,0 +1,545 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"strings"
+	"unicode/utf8"
+
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+
+	"gitj/internal/diff"
+	"gitj/internal/forge"
+	"gitj/internal/repo"
+)
+
+// textRow is a list row of the file panel that holds text other than
+// code: a line of a comment thread, of a commit message, or of the
+// description of a merge request.
+type textRow struct {
+	segs []textSeg
+	bg   color.NRGBA // background of the row, or zero for none
+	bar  color.NRGBA // marker at the left edge of the text, or zero
+}
+
+// textSeg is a run of text in one color. A segment with an action is a
+// link that runs the action on a click.
+type textSeg struct {
+	text   string
+	col    color.NRGBA
+	action func()
+}
+
+func (r *textRow) String() string {
+	var b strings.Builder
+	for _, s := range r.segs {
+		b.WriteString(s.text)
+	}
+	return b.String()
+}
+
+func row(segs ...textSeg) *textRow { return &textRow{segs: segs} }
+
+func seg(text string, col color.NRGBA) textSeg { return textSeg{text: text, col: col} }
+
+func link(text string, action func()) textSeg {
+	return textSeg{text: text, col: colAccent, action: action}
+}
+
+var (
+	colThread = rgb(0x262a33)
+	colForge  = rgb(0xff9e64)
+	colDraft  = rgb(0xe2c08d)
+)
+
+// wrap breaks text into lines of at most cols characters, at spaces
+// where it can. Line breaks of the text are kept.
+func wrap(text string, cols int) []string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(strings.TrimRight(text, "\n"), "\r", ""), "\n") {
+		line = strings.ReplaceAll(line, "\t", "    ")
+		for utf8.RuneCountInString(line) > cols {
+			runes := []rune(line)
+			cut := cols
+			for i := cols; i > cols/2; i-- {
+				if runes[i] == ' ' {
+					cut = i
+					break
+				}
+			}
+			out = append(out, string(runes[:cut]))
+			line = strings.TrimLeft(string(runes[cut:]), " ")
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// drawTextRow draws a text row across the whole width of the list. Its
+// text starts where code starts, so that a selection can run through
+// text rows and code rows alike.
+func (a *App) drawTextRow(gtx C, vi, width int, r *textRow) {
+	f := &a.file
+	adv, h := a.cell.advance, a.cell.height
+	defer clip.Rect{Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
+	x0 := int(f.codeX(f.cols(), adv))
+	if r.bg.A != 0 {
+		fillRect(gtx, image.Rect(x0-int(2*adv), 0, width, h), r.bg)
+	}
+	if r.bar.A != 0 {
+		fillRect(gtx, image.Rect(x0-int(2*adv), 0, x0-int(2*adv)+gtx.Dp(3), h), r.bar)
+	}
+	defer op.Offset(image.Pt(x0-f.scrollX, 0)).Push(gtx.Ops).Pop()
+	if from, to, ok := f.selectedCols(vi, -1); ok {
+		end := utf8.RuneCountInString(r.String()) + 1
+		if from, to = min(from, end), min(to, end); to > from {
+			fillRect(gtx, image.Rect(int(float32(from)*adv), 0, int(float32(to)*adv), h), colTextSelected)
+		}
+	}
+	col := 0
+	for j, s := range r.segs {
+		n := utf8.RuneCountInString(s.text)
+		x := float32(col) * adv
+		if s.action == nil {
+			a.drawText(gtx, x, s.text, s.col)
+		} else {
+			stack := op.Offset(image.Pt(int(x), 0)).Push(gtx.Ops)
+			f.click(gtx, vi, clickAction+j).Layout(gtx, func(gtx C) D {
+				pointer.CursorPointer.Add(gtx.Ops)
+				a.drawText(gtx, 0, s.text, s.col)
+				return D{Size: image.Pt(int(float32(n)*adv), h)}
+			})
+			stack.Pop()
+		}
+		col += n
+	}
+}
+
+// cols returns the number of line number columns that code rows have.
+func (f *filePanel) cols() int {
+	if f.plain || f.split {
+		return 1
+	}
+	return 2
+}
+
+// fileThreads returns the threads on a changed file in the diff that the
+// review shows, keyed by side and line counted from 0. A thread on an
+// unchanged or added line is keyed by its new line.
+func (a *App) fileThreads(c repo.Change) map[[2]int][]*forge.Thread {
+	threads := map[[2]int][]*forge.Thread{}
+	for _, t := range a.rev.threads(a.mr) {
+		an := t.Anchor
+		if an.NewPath != c.Path && an.OldPath != c.OldPath {
+			continue
+		}
+		k := [2]int{sideNew, an.NewLine - 1}
+		if an.NewLine == 0 {
+			k = [2]int{sideOld, an.OldLine - 1}
+		}
+		threads[k] = append(threads[k], t)
+	}
+	return threads
+}
+
+// rowThreads returns the threads attached to the lines that a list row
+// shows.
+func (f *filePanel) rowThreads(v vrow) []*forge.Thread {
+	if len(f.threads) == 0 || v.fold > 0 || v.text != nil {
+		return nil
+	}
+	var out []*forge.Thread
+	if v.new >= 0 {
+		out = f.threads[[2]int{sideNew, f.rows[v.new].New}]
+	}
+	if v.old >= 0 && f.rows[v.old].Kind != diff.Context {
+		out = append(out[:len(out):len(out)], f.threads[[2]int{sideOld, f.rows[v.old].Old}]...)
+	}
+	return out
+}
+
+// threadRows renders a thread as text rows of the given width.
+func (a *App) threadRows(t *forge.Thread, cols int) []*textRow {
+	var rows []*textRow
+	bar := colForge
+	add := func(segs ...textSeg) {
+		rows = append(rows, &textRow{segs: segs, bg: colThread, bar: bar})
+	}
+	var notes []*forge.Note
+	for _, n := range t.Notes {
+		if !n.System {
+			notes = append(notes, n)
+		}
+	}
+	if len(notes) == 0 {
+		return nil
+	}
+	if t.Resolved && !a.threadOpen[t.ID] {
+		first := wrap(notes[0].Body, max(cols-40, 20))[0]
+		add(seg("✓ resolved  ", colAdded), seg(notes[0].Author.Name+": ", colDim), seg(first, colDim),
+			seg(fmt.Sprintf("  (%d)  ", len(notes)), colDim),
+			link("show", func() { a.threadOpen[t.ID] = true; a.redrawThreads() }))
+		return rows
+	}
+	for i, n := range notes {
+		bar = colForge
+		if n.Draft {
+			bar = colDraft
+		}
+		head := []textSeg{seg(n.Author.Name, rgb(0xffffff))}
+		if i == 0 {
+			if an := t.Anchor; an != nil && (an.StartNewLine > 0 || an.StartOldLine > 0) {
+				from, to := an.StartNewLine, an.NewLine
+				if from == 0 {
+					from, to = an.StartOldLine, an.OldLine
+				}
+				head = append(head, seg(fmt.Sprintf("  lines %d to %d", from, to), colDim))
+			}
+		}
+		if !n.Created.IsZero() {
+			head = append(head, seg("  "+n.Created.Local().Format("2006-01-02 15:04"), colDim))
+		}
+		if n.Draft {
+			head = append(head, seg("  draft, not published", colDraft))
+		}
+		if n.Mine {
+			head = append(head, seg("    ", colDim), link("edit", func() { a.editNote(t, n) }), seg("  ", colDim))
+			if a.confirmDelete == n {
+				head = append(head, link("really delete?", func() { a.deleteNote(t, n) }))
+			} else {
+				head = append(head, link("delete", func() { a.confirmDelete = n; a.redrawThreads() }))
+			}
+		}
+		add(head...)
+		for _, line := range wrap(n.Body, cols-2) {
+			add(seg("  "+line, colFg))
+		}
+	}
+	bar = colForge
+	var foot []textSeg
+	if t.ID != "" {
+		foot = append(foot, link("reply", func() { a.replyTo(t) }))
+		if t.Resolvable {
+			label := "resolve"
+			if t.Resolved {
+				label = "reopen"
+			}
+			foot = append(foot, seg("    ", colDim), link(label, func() {
+				a.forgeDo("Updating thread", func(ctx context.Context) error { return a.forge.Resolve(ctx, t, !t.Resolved) })
+			}))
+		}
+		if t.Resolved {
+			foot = append(foot, seg("    ", colDim), link("hide", func() { delete(a.threadOpen, t.ID); a.redrawThreads() }))
+		}
+		add(foot...)
+	}
+	return rows
+}
+
+// redrawThreads rebuilds the rows of the file panel in place.
+func (a *App) redrawThreads() {
+	f := &a.file
+	if f.info {
+		f.rebuild()
+		return
+	}
+	r, side := f.top()
+	f.rebuild()
+	f.scrollTo(f.find(r, side))
+}
+
+// infoRows renders what the first tree entry shows: the merge request
+// when the review is of all its commits, otherwise the reviewed commits.
+func (a *App) infoRows(cols int) []*textRow {
+	var rows []*textRow
+	add := func(segs ...textSeg) { rows = append(rows, row(segs...)) }
+	field := func(label, value string, more ...textSeg) {
+		add(append([]textSeg{seg(fmt.Sprintf("%-11s", label), colDim), seg(value, colFg)}, more...)...)
+	}
+	heading := func(text string, more ...textSeg) {
+		add()
+		add(append([]textSeg{seg(text+"  ", colAccent)}, more...)...)
+	}
+	if a.rev.scope == scopeReview {
+		mr := a.mr
+		add(seg("merge request "+mr.ID, colForge), seg("  "+mr.State, colAdded))
+		for _, line := range wrap(mr.Title, cols) {
+			add(seg(line, rgb(0xffffff)))
+		}
+		add()
+		field("Author:", fmt.Sprintf("%s (@%s)", mr.Author.Name, mr.Author.Username))
+		field("Branches:", mr.Source+" into "+mr.Target)
+		field("Link:", mr.URL)
+		var names []string
+		for _, u := range mr.Approvers {
+			names = append(names, u.Name)
+		}
+		approved, action := "nobody yet", "approve"
+		if len(names) > 0 {
+			approved = strings.Join(names, ", ")
+		}
+		if mr.Approved {
+			action = "revoke my approval"
+		}
+		field("Approved:", approved+"    ", link(action, func() {
+			a.forgeDo("Updating approval", func(ctx context.Context) error { return a.forge.Approve(ctx, !mr.Approved) })
+		}))
+		if n := mr.Drafts(); n > 0 {
+			field("Drafts:", fmt.Sprintf("%d not published    ", n), link("submit review", a.submitReview))
+		}
+		add()
+		for _, line := range wrap(mr.Description, cols-4) {
+			add(seg("    "+line, colFg))
+		}
+
+		heading("Comments", link("add a comment", func() { a.commentOn(forge.Target{}, "Comment on "+mr.ID) }))
+		var activity []*forge.Note
+		for _, t := range mr.Threads {
+			if t.Anchor == nil {
+				if t.Notes[0].System {
+					activity = append(activity, t.Notes[0])
+				} else {
+					add()
+					rows = append(rows, a.threadRows(t, cols)...)
+				}
+			}
+		}
+		// Threads that the shown diff has no place for are listed here
+		// with the place they were written on.
+		first := true
+		for _, t := range mr.Threads {
+			an := t.Anchor
+			if an == nil || an.Commit == "" && an.Head == mr.Head && an.NewPath != "" {
+				continue
+			}
+			if first {
+				heading("Comments on single commits and on earlier versions")
+				first = false
+			}
+			where := an.NewPath
+			if line := max(an.NewLine, an.OldLine); line > 0 {
+				where = fmt.Sprintf("%s:%d", where, line)
+			}
+			if an.Commit != "" {
+				where = "commit " + an.Commit[:min(len(an.Commit), 12)] + "  " + where
+			} else {
+				where = "earlier version  " + where
+			}
+			add()
+			add(seg(where, colModified))
+			rows = append(rows, a.threadRows(t, cols)...)
+		}
+		if len(activity) > 0 {
+			heading("Activity")
+			for _, n := range activity {
+				text := wrap(n.Body, max(cols-40, 20))[0]
+				add(seg(n.Created.Local().Format("2006-01-02 15:04")+"  ", colDim), seg(n.Author.Name+" ", colDim), seg(text, colDim))
+			}
+		}
+		return rows
+	}
+
+	const date = "2006-01-02 15:04:05 -0700"
+	for i, hash := range a.rev.commits {
+		d, err := a.repo.Detail(hash)
+		if err != nil {
+			add(seg(err.Error(), colDeleted))
+			continue
+		}
+		if i > 0 {
+			add()
+		}
+		add(seg("commit "+d.Hash.String(), colModified))
+		for _, p := range d.Parents {
+			field("Parent:", p.String())
+		}
+		field("Author:", fmt.Sprintf("%s <%s>", d.Author.Name, d.Author.Email))
+		field("Date:", d.Author.When.Format(date))
+		if c, a := d.Committer, d.Author; c.Name != a.Name || c.Email != a.Email || !c.When.Equal(a.When) {
+			field("Committer:", fmt.Sprintf("%s <%s>", d.Committer.Name, d.Committer.Email))
+			field("Committed:", d.Committer.When.Format(date))
+		}
+		add()
+		for _, line := range diff.Lines(strings.TrimRight(d.Message, "\n")) {
+			add(seg("    "+line, colFg))
+		}
+	}
+	return rows
+}
+
+// composer is the box in which a comment is written.
+type composer struct {
+	title   string
+	editor  widget.Editor
+	labels  []string // one button each, before Cancel
+	submit  func(body string, button int)
+	buttons []widget.Clickable
+	cancel  widget.Clickable
+	focused bool
+}
+
+func (a *App) openComposer(title, text string, labels []string, submit func(body string, button int)) {
+	c := &composer{title: title, labels: labels, submit: submit, buttons: make([]widget.Clickable, len(labels))}
+	c.editor.SetText(text)
+	a.compose = c
+	a.focus = panelFile
+}
+
+// commentOn opens the composer for a new thread.
+func (a *App) commentOn(t forge.Target, title string) {
+	a.openComposer(title, "", []string{"Add to review", "Post now"}, func(body string, button int) {
+		a.forgeDo("Posting comment", func(ctx context.Context) error { return a.forge.Comment(ctx, t, body, button == 0) })
+	})
+}
+
+func (a *App) replyTo(t *forge.Thread) {
+	a.openComposer("Reply to "+t.Notes[0].Author.Name, "", []string{"Add to review", "Post now"}, func(body string, button int) {
+		a.forgeDo("Posting reply", func(ctx context.Context) error { return a.forge.Reply(ctx, t, body, button == 0) })
+	})
+}
+
+func (a *App) editNote(t *forge.Thread, n *forge.Note) {
+	a.openComposer("Edit comment", n.Body, []string{"Save"}, func(body string, _ int) {
+		a.forgeDo("Saving comment", func(ctx context.Context) error { return a.forge.Edit(ctx, t, n, body) })
+	})
+}
+
+func (a *App) deleteNote(t *forge.Thread, n *forge.Note) {
+	a.confirmDelete = nil
+	a.forgeDo("Deleting comment", func(ctx context.Context) error { return a.forge.Delete(ctx, t, n) })
+}
+
+func (a *App) submitReview() {
+	a.forgeDo("Submitting review", a.forge.Submit)
+}
+
+func (a *App) refreshMR() {
+	if a.forge != nil {
+		a.forgeDo("Refreshing", func(context.Context) error { return nil })
+	}
+}
+
+// layoutComposer draws the comment box below the file.
+func (a *App) layoutComposer(gtx C) D {
+	c := a.compose
+	done := -1
+	for i := range c.buttons {
+		if c.buttons[i].Clicked(gtx) {
+			done = i
+		}
+	}
+	if a.submitKey {
+		done, a.submitKey = 0, false
+	}
+	if body := strings.TrimSpace(c.editor.Text()); done >= 0 && body != "" {
+		a.compose = nil
+		c.submit(body, done)
+		gtx.Execute(op.InvalidateCmd{})
+	} else if c.cancel.Clicked(gtx) {
+		a.compose = nil
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	if !c.focused {
+		c.focused = true
+		gtx.Execute(key.FocusCmd{Tag: &c.editor})
+	}
+	button := func(click *widget.Clickable, label string, primary bool) layout.FlexChild {
+		return layout.Rigid(func(gtx C) D {
+			return layout.Inset{Right: 8}.Layout(gtx, func(gtx C) D {
+				return click.Layout(gtx, func(gtx C) D {
+					pointer.CursorPointer.Add(gtx.Ops)
+					bg, fg := colBg, colFg
+					switch {
+					case click.Hovered():
+						bg = colHover
+					case primary:
+						bg = colSelected
+					}
+					return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
+						return layout.Inset{Left: 10, Right: 10, Top: 3, Bottom: 3}.Layout(gtx, a.label(label, fg).Layout)
+					})
+				})
+			})
+		})
+	}
+	return layout.Background{}.Layout(gtx, fill(colPanelHead), func(gtx C) D {
+		return layout.UniformInset(8).Layout(gtx, func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(a.label(c.title, colForge).Layout),
+				layout.Rigid(func(gtx C) D {
+					return layout.Inset{Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						gtx.Constraints.Min.Y = 7 * a.cell.height
+						gtx.Constraints.Max.Y = 7 * a.cell.height
+						return layout.Background{}.Layout(gtx, fill(colBg), func(gtx C) D {
+							return layout.UniformInset(4).Layout(gtx, func(gtx C) D {
+								e := material.Editor(a.th, &c.editor, "Write a comment. ctrl-Enter adds it, Escape cancels.")
+								e.Font, e.Color, e.HintColor, e.SelectionColor = a.mono, colFg, colGutter, colSelected
+								return e.Layout(gtx)
+							})
+						})
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
+					children := make([]layout.FlexChild, 0, len(c.labels)+2)
+					for i, label := range c.labels {
+						children = append(children, button(&c.buttons[i], label, i == 0))
+					}
+					children = append(children, button(&c.cancel, "Cancel", false))
+					if a.status != "" {
+						children = append(children, layout.Rigid(a.label(a.status, colDim).Layout))
+					}
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+				}),
+			)
+		})
+	})
+}
+
+// commentTarget returns where a comment on the code at a list row would
+// go, and a title for the composer. It reports false for a row or a view
+// that cannot take comments.
+func (a *App) commentTarget(vi, side int) (forge.Target, string, bool) {
+	f := &a.file
+	if a.forge == nil || a.rev == nil || a.rev.scope == scopeNone || !f.changed || vi < 0 || vi >= len(f.vrows) {
+		return forge.Target{}, "", false
+	}
+	// lineOf returns the line of a list row on a side, counted from 1.
+	lineOf := func(v vrow, new bool) int {
+		switch {
+		case v.fold > 0 || v.text != nil:
+		case new && v.new >= 0:
+			return f.rows[v.new].New + 1
+		case !new && v.old >= 0:
+			return f.rows[v.old].Old + 1
+		}
+		return 0
+	}
+	v := f.vrows[vi]
+	new := side == sideNew || side < 0 && v.new >= 0
+	t := forge.Target{Commit: a.rev.commit, OldPath: f.oldPath, NewPath: f.newPath, New: new, Line: lineOf(v, new)}
+	if t.Line == 0 {
+		return forge.Target{}, "", false
+	}
+	title := fmt.Sprintf("Comment on %s line %d", f.newPath, t.Line)
+	// A selection that ends on this row and began on another makes the
+	// comment cover those lines.
+	if from, to := f.sel.bounds(); !f.sel.empty() && to.vi == vi && from.vi < vi {
+		if start := lineOf(f.vrows[from.vi], new); start > 0 && start < t.Line {
+			t.StartLine = start
+			title = fmt.Sprintf("Comment on %s lines %d to %d", f.newPath, start, t.Line)
+		}
+	}
+	if !new {
+		title += " (old version)"
+	}
+	return t, title, true
+}

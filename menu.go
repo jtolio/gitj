@@ -102,6 +102,14 @@ func (a *App) fileMenu(pos f32.Point) {
 	if !f.sel.empty() {
 		copy.do = a.copySelection
 	}
+	_, at := f.locate(pos, a.cell, -2)
+	side, _ := f.locate(pos, a.cell, -2)
+	if target, title, ok := a.commentTarget(at.vi, side); ok {
+		defer func() {
+			a.menu.items = append([]menuItem{{title, func(C) { a.commentOn(target, title) }}}, a.menu.items...)
+			a.menu.clicks = make([]widget.Clickable, len(a.menu.items))
+		}()
+	}
 	a.openMenu(
 		copy,
 		menuItem{"Select all", func(C) {

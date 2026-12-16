@@ -37,6 +37,9 @@ type client struct {
 	// lines caches the diffs that GitLab reports, by commit, or by "" for
 	// the whole merge request.
 	lines map[string]map[string]*fileLines
+	// draftPositions holds the position of each draft by its ID, to send
+	// along when the draft is edited.
+	draftPositions map[string]*apiPosition
 }
 
 var (
@@ -148,23 +151,27 @@ func (c *client) call(ctx context.Context, method, path string, body, out any) (
 	return resp.Header, nil
 }
 
-// list reads every page of a list endpoint into out, a pointer to a slice.
+// list reads every page of a list endpoint into out. GitLab names the
+// next page in a response header. An endpoint that is not paginated sends
+// no such header, and would return the same items for any page number.
 func list[T any](ctx context.Context, c *client, path string, out *[]T) error {
-	for page := 1; ; page++ {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	for page := "1"; page != ""; {
 		var items []T
-		sep := "?"
-		if strings.Contains(path, "?") {
-			sep = "&"
-		}
-		_, err := c.call(ctx, "GET", fmt.Sprintf("%s%sper_page=100&page=%d", path, sep, page), nil, &items)
+		header, err := c.call(ctx, "GET", path+sep+"per_page=100&page="+page, nil, &items)
 		if err != nil {
 			return err
 		}
-		if len(items) == 0 {
-			return nil
-		}
 		*out = append(*out, items...)
+		page = header.Get("X-Next-Page")
+		if len(items) == 0 {
+			break
+		}
 	}
+	return nil
 }
 
 type apiUser struct {
@@ -343,8 +350,12 @@ func (c *client) Review(ctx context.Context) (*forge.Review, error) {
 	if err := list(ctx, c, "draft_notes", &drafts); err != nil {
 		return nil, err
 	}
+	c.draftPositions = map[string]*apiPosition{}
 	for _, d := range drafts {
 		note := &forge.Note{ID: strconv.Itoa(d.ID), Author: me.user(), Body: d.Note, Draft: true, Mine: true}
+		if d.Position != nil && d.Position.Head != "" {
+			c.draftPositions[note.ID] = d.Position
+		}
 		if t := byID[d.DiscussionID]; t != nil {
 			t.Notes = append(t.Notes, note)
 			continue
@@ -442,7 +453,13 @@ func (c *client) Reply(ctx context.Context, thread *forge.Thread, body string, d
 
 func (c *client) Edit(ctx context.Context, thread *forge.Thread, note *forge.Note, body string) error {
 	if note.Draft {
-		_, err := c.call(ctx, "PUT", "draft_notes/"+note.ID, map[string]any{"note": body}, nil)
+		// GitLab drops the position of a draft that is updated without
+		// one, so the position is sent again.
+		update := map[string]any{"note": body}
+		if pos := c.draftPositions[note.ID]; pos != nil {
+			update["position"] = pos
+		}
+		_, err := c.call(ctx, "PUT", "draft_notes/"+note.ID, update, nil)
 		return err
 	}
 	_, err := c.call(ctx, "PUT", "discussions/"+thread.ID+"/notes/"+note.ID, map[string]any{"body": body}, nil)

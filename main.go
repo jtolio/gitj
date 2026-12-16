@@ -14,6 +14,7 @@ import (
 	"gioui.org/app"
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -51,6 +52,14 @@ type App struct {
 	forge  forge.Forge
 	mr     *forge.Review
 	status string // what the forge is being asked to do right now
+	// compose is the open comment box, or nil. submitKey is set by the
+	// key that submits it.
+	compose   *composer
+	submitKey bool
+	// threadOpen lists the resolved threads that are shown in full.
+	threadOpen map[string]bool
+	// confirmDelete is the note whose delete link was clicked once.
+	confirmDelete *forge.Note
 	// revision is where the history starts, or empty for HEAD.
 	revision string
 
@@ -118,6 +127,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 	a.file.split = true
 	a.tree.changedOnly = true
 	a.tree.userOpen = map[string]bool{}
+	a.threadOpen = map[string]bool{}
 	if err := a.loadHistory(); err != nil {
 		return nil, err
 	}
@@ -313,18 +323,31 @@ func sized(gtx C, size image.Point) C {
 }
 
 func (a *App) handleKeys(gtx C) {
+	filters := []event.Filter{
+		key.Filter{Name: key.NameTab, Optional: key.ModShift},
+		key.Filter{Name: "C", Required: key.ModShortcut},
+		key.Filter{Optional: key.ModShift},
+	}
+	if a.compose != nil {
+		// Typing goes to the comment box. Only these keys are taken.
+		filters = []event.Filter{
+			key.Filter{Name: key.NameEscape},
+			key.Filter{Name: key.NameReturn, Required: key.ModShortcut},
+			key.Filter{Name: key.NameEnter, Required: key.ModShortcut},
+		}
+	}
 	for {
-		ev, ok := gtx.Event(
-			key.Filter{Name: key.NameTab, Optional: key.ModShift},
-			key.Filter{Name: "C", Required: key.ModShortcut},
-			key.Filter{Optional: key.ModShift},
-		)
+		ev, ok := gtx.Event(filters...)
 		if !ok {
 			break
 		}
 		e, ok := ev.(key.Event)
 		switch {
 		case !ok || e.State != key.Press:
+		case a.compose != nil && e.Name == key.NameEscape:
+			a.compose = nil
+		case a.compose != nil:
+			a.submitKey = true
 		case e.Modifiers.Contain(key.ModShortcut):
 			a.copySelection(gtx)
 		default:
@@ -351,6 +374,14 @@ func (a *App) key(name key.Name, shift bool) {
 		a.focus = (a.focus + step) % panelCount
 	case "V":
 		a.file.setSplit(!a.file.split)
+	case "R":
+		a.refreshMR()
+	case "M":
+		// Comment on the line where the selection ends.
+		_, at := a.file.sel.bounds()
+		if target, title, ok := a.commentTarget(at.vi, a.file.sel.side); ok && a.file.sel.placed {
+			a.commentOn(target, title)
+		}
 	case "F":
 		a.file.setShowAll(!a.file.showAll)
 	case "C":
@@ -428,7 +459,8 @@ Mouse:
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged
   drag over code          select it, then ctrl-C copies it (shift-click extends)
-  right-click             menu to copy the selection, a path, or a commit's hash or subject
+  right-click             menu to copy the selection, a path, or a commit's hash or subject,
+                          and in a merge request to comment on a line or on the selected lines
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
 
@@ -445,6 +477,8 @@ Keys:
   f                       show all lines of the file, or fold the unchanged ones
   c                       switch between all files and changed files
   b                       show or hide the commits of merged branches
+  m                       comment on the line where the selection ends (merge request)
+  r                       reload the merge request and its comments
   Escape                  clear the commit selection
   ?                       show this list, any key or click closes it
 `
