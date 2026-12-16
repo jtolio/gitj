@@ -16,6 +16,9 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+
+	"gitj/internal/forge"
+	"gitj/internal/repo"
 )
 
 type node struct {
@@ -25,6 +28,7 @@ type node struct {
 	parent     *node
 	children   []*node
 	status     byte // A, D, R or M for a changed file, otherwise 0
+	threads    int  // comment threads on the file in the shown diff
 	changed    bool // a changed file, or a directory that contains one
 	open       bool
 	click      widget.Clickable
@@ -48,7 +52,11 @@ type treePanel struct {
 
 // build creates the tree for a review: every file at the reviewed commit,
 // plus the files that the changes deleted.
-func (t *treePanel) build(rev *review) {
+func (t *treePanel) build(rev *review, mr *forge.Review) {
+	threads := map[string]int{} // comment threads by file
+	for _, th := range rev.threads(mr) {
+		threads[th.Anchor.NewPath]++
+	}
 	dirs := map[string]*node{}
 	root := &node{dir: true, depth: -1}
 	var dirFor func(path string) *node
@@ -68,7 +76,8 @@ func (t *treePanel) build(rev *review) {
 	}
 	add := func(path string, status byte) {
 		parent := dirFor(dirOf(path))
-		n := &node{name: path[strings.LastIndexByte(path, '/')+1:], path: path, depth: parent.depth + 1, parent: parent, status: status}
+		n := &node{name: path[strings.LastIndexByte(path, '/')+1:], path: path, depth: parent.depth + 1, parent: parent,
+			status: status, threads: threads[path]}
 		parent.children = append(parent.children, n)
 		if status != 0 {
 			for p := n; p != nil; p = p.parent {
@@ -77,9 +86,12 @@ func (t *treePanel) build(rev *review) {
 		}
 	}
 	info := "Commit message"
-	if n := len(rev.commits); n > 1 {
+	if rev.scope == scopeReview {
+		info = "Merge request " + mr.ID
+	} else if n := len(rev.commits); n > 1 {
 		info = fmt.Sprintf("%d commit messages", n)
 	}
+
 	root.children = append(root.children, &node{name: info, path: infoPath, parent: root})
 	for path := range rev.files {
 		var status byte
@@ -316,6 +328,12 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D { return arrow(gtx, n.dir, n.open) }),
 						layout.Flexed(1, a.label(n.name, col).Layout),
+						layout.Rigid(func(gtx C) D {
+							if n.threads == 0 {
+								return D{}
+							}
+							return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("%d\u2709", n.threads), refColors[repo.RefForge]).Layout)
+						}),
 						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
 					)
 				})

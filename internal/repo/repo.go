@@ -31,6 +31,9 @@ const (
 	RefBranch
 	RefRemote
 	RefTag
+	// RefForge is a label that a forge backend adds, such as the base of
+	// a merge request. It is not a ref of the repository.
+	RefForge
 )
 
 type Ref struct {
@@ -67,8 +70,51 @@ type History struct {
 
 // Repo is safe for use by several goroutines. Calls run one at a time.
 type Repo struct {
-	mu sync.Mutex
-	r  *git.Repository
+	mu   sync.Mutex
+	r    *git.Repository
+	path string
+}
+
+// Path returns the path that the repository was opened with.
+func (r *Repo) Path() string {
+	return r.path
+}
+
+// Remote is a configured remote and its first URL.
+type Remote struct {
+	Name, URL string
+}
+
+func (r *Repo) Remotes() []Remote {
+	remotes, err := r.r.Remotes()
+	if err != nil {
+		return nil
+	}
+	var out []Remote
+	for _, remote := range remotes {
+		if c := remote.Config(); len(c.URLs) > 0 {
+			out = append(out, Remote{c.Name, c.URLs[0]})
+		}
+	}
+	return out
+}
+
+// ParseHash converts the hexadecimal form of a hash.
+func ParseHash(s string) Hash {
+	return plumbing.NewHash(s)
+}
+
+// Resolves reports whether rev names a commit, as a hash, a ref name or
+// an expression such as HEAD~2.
+func (r *Repo) Resolves(rev string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h, err := r.r.ResolveRevision(plumbing.Revision(rev))
+	if err != nil {
+		return false
+	}
+	_, err = r.r.CommitObject(*h)
+	return err == nil
 }
 
 func Open(path string) (*Repo, error) {
@@ -81,7 +127,7 @@ func Open(path string) (*Repo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &Repo{r: r}, nil
+	return &Repo{r: r, path: path}, nil
 }
 
 // Log loads the limit most recent commits reachable from a starting point.

@@ -24,6 +24,7 @@ import (
 	"gioui.org/x/component"
 
 	"gitj/internal/diff"
+	"gitj/internal/forge"
 	"gitj/internal/repo"
 )
 
@@ -46,6 +47,10 @@ type App struct {
 	repo  *repo.Repo
 	limit int
 	all   bool
+	// forge and mr are the merge request under review, or nil.
+	forge  forge.Forge
+	mr     *forge.Review
+	status string // what the forge is being asked to do right now
 	// revision is where the history starts, or empty for HEAD.
 	revision string
 
@@ -73,6 +78,10 @@ type App struct {
 // review is the comparison that the selected commits define.
 type review struct {
 	from, to repo.Hash
+	// scope and commit say which threads of the merge request belong to
+	// the review. commit is set for scopeCommit.
+	scope  int
+	commit string
 	// commits lists the reviewed commits from newest to oldest: the
 	// selection, or the history tip when nothing is selected.
 	commits   []repo.Hash
@@ -89,10 +98,12 @@ type fileDiff struct {
 	notice string
 }
 
-func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string) (*App, error) {
+func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forge.Forge, mr *forge.Review) (*App, error) {
 	a := &App{
 		win:      w,
 		repo:     r,
+		forge:    f,
+		mr:       mr,
 		limit:    limit,
 		all:      all,
 		revision: rev,
@@ -110,7 +121,11 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string) (*App,
 	if err := a.loadHistory(); err != nil {
 		return nil, err
 	}
-	if rev != "" && a.history.hist.Mainline >= 0 {
+	switch {
+	case mr != nil:
+		a.selectMR()
+		return a, nil
+	case rev != "" && a.history.hist.Mainline >= 0:
 		// A revision named on the command line is the one to review.
 		a.history.setSelection([]int{a.history.hist.Mainline}, a.history.hist.Mainline)
 	}
@@ -130,6 +145,19 @@ func (a *App) startReview() {
 		rev.commits = rev.commits[:0]
 		for _, i := range h.sel {
 			rev.commits = append(rev.commits, h.hist.Commits[i].Hash)
+		}
+		if len(h.sel) == 1 && h.inMR[h.sel[0]] {
+			rev.scope, rev.commit = scopeCommit, rev.to.String()
+		}
+	}
+	if h.mrSelected {
+		rev.scope = scopeReview
+		rev.from, rev.to = repo.ParseHash(a.mr.Base), repo.ParseHash(a.mr.Head)
+		rev.commits = rev.commits[:0]
+		for i, c := range h.hist.Commits {
+			if h.inMR[i] {
+				rev.commits = append(rev.commits, c.Hash)
+			}
 		}
 	}
 	a.gen++
@@ -202,7 +230,7 @@ func computeDiffs(r *repo.Repo, changes []repo.Change) []*fileDiff {
 
 func (a *App) setReview(rev *review) {
 	a.rev, a.err = rev, nil
-	a.tree.build(rev)
+	a.tree.build(rev, a.mr)
 	// The open file stays open when the new review changed it, or when
 	// the review has no changes and still has the file. Otherwise the
 	// commit details come first.
@@ -423,13 +451,24 @@ Keys:
 
 func main() {
 	limit := flag.Int("n", 1000, "number of commits to load")
+	mrFlag := flag.String("mr", "", "merge request to review, as a number or a URL")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
-		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision]
+		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision or merge request]
 
 Shows the repository in the current directory, or at the given path. With
 a revision, such as a hash, a branch name or HEAD~10, the history starts
 at that commit and the commit is selected.
+
+With a merge request, gitj fetches it and shows its commits, its
+description and its comment threads, and comments can be written. A merge
+request is given with -mr, as a URL, as !123, or as a number that is not
+a commit. The access token comes from the GITLAB_TOKEN environment
+variable or from a .gitj.conf file in the home directory, the repository
+or the current directory:
+
+    [gitlab "gitlab.example.com"]
+        token = ...
 
 `)
 		flag.PrintDefaults()
@@ -450,15 +489,38 @@ at that commit and the commit is selected.
 		flag.Usage()
 		os.Exit(2)
 	}
-	r, err := repo.Open(path)
-	if err != nil {
+	fail := func(err error) {
 		fmt.Fprintln(os.Stderr, "gitj:", err)
 		os.Exit(1)
+	}
+	r, err := repo.Open(path)
+	if err != nil {
+		fail(err)
+	}
+	// A merge request is named by the flag, by a URL, by a number after
+	// !, or by a number that is not a commit.
+	ref := *mrFlag
+	if ref == "" && rev != "" {
+		digits := strings.Trim(rev, "0123456789") == ""
+		if strings.HasPrefix(rev, "!") || strings.Contains(rev, "://") || digits && !r.Resolves(rev) {
+			ref, rev = rev, ""
+		}
+	}
+	var (
+		f  forge.Forge
+		mr *forge.Review
+	)
+	if ref != "" {
+		fmt.Fprintf(os.Stderr, "gitj: loading merge request %s\n", ref)
+		if f, mr, err = openReview(r, ref); err != nil {
+			fail(err)
+		}
+		rev = mr.Head
 	}
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("gitj"), app.Size(1600, 1000))
-		a, err := newApp(w, r, *limit, *all, rev)
+		a, err := newApp(w, r, *limit, *all, rev, f, mr)
 		if err == nil {
 			err = a.run()
 		}
