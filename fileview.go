@@ -60,8 +60,10 @@ type filePanel struct {
 	plain          bool
 	added, removed int
 	digits         int // width of a line number column in characters
-	// chips label the first line of each moved block, by row and side.
-	chips [2]map[int]moveChip
+	// chips describe the moved block that a row belongs to, by side and
+	// row. moves says that there is one, which widens the gutter.
+	chips [2]map[int]*moveChip
+	moves bool
 
 	split    bool         // side by side instead of combined
 	showAll  bool         // unchanged lines are not folded
@@ -103,7 +105,9 @@ type vrow struct {
 }
 
 type moveChip struct {
-	text string
+	text  string // such as "moved to file.go:12"
+	arrow string // a single character that points to the other end
+
 	move diff.Move
 	n    int // lines in the moved block
 }
@@ -146,6 +150,7 @@ func (a *App) openFile(name string) {
 		f.old, f.new, f.rows, f.added, f.removed = d.Old, d.New, d.Rows, d.Added, d.Removed
 		f.oldHL, f.newHL = highlight(c.OldPath, f.old), highlight(c.Path, f.new)
 		f.chips = moveChips(a.rev, i, f.rows)
+		f.moves = len(f.chips[sideOld])+len(f.chips[sideNew]) > 0
 		f.changed, f.oldPath, f.newPath = true, c.OldPath, c.Path
 		f.threads = a.fileThreads(i)
 	} else {
@@ -167,41 +172,47 @@ func (a *App) openFile(name string) {
 	f.rebuild()
 }
 
-// moveChips labels the first line of every moved block in the rows of
-// change number self. The result is keyed by side and then by row.
-func moveChips(rev *review, self int, rows []diff.Row) [2]map[int]moveChip {
-	chips := [2]map[int]moveChip{{}, {}}
-	start := [2]int{-1, -1} // row of the block being extended on each side
+// moveChips describes the moved blocks in the rows of change number
+// self. The result is keyed by side and then by row. Every row of a block
+// leads to the same description.
+func moveChips(rev *review, self int, rows []diff.Row) [2]map[int]*moveChip {
+	chips := [2]map[int]*moveChip{{}, {}}
+	var block [2]*moveChip // the block being extended on each side
 	for i, r := range rows {
 		for side, mv := range [2]*diff.Move{r.MovedTo, r.MovedFrom} {
-			if side == sideOld && r.Old < 0 || side == sideNew && r.New < 0 {
+			line := r.Old
+			if side == sideNew {
+				line = r.New
+			}
+			if line < 0 {
 				continue
 			}
 			if mv == nil {
-				start[side] = -1
+				block[side] = nil
 				continue
 			}
-			if at := start[side]; at >= 0 {
-				if c := chips[side][at]; c.move.File == mv.File && c.move.Line+c.n == mv.Line {
-					c.n++
-					chips[side][at] = c
-					continue
-				}
+			if c := block[side]; c != nil && c.move.File == mv.File && c.move.Line+c.n == mv.Line {
+				c.n++
+				chips[side][i] = c
+				continue
 			}
+			// The arrow points to the other end of the move: down or up
+			// within the file, or sideways out of it or into it.
+			c := &moveChip{move: *mv, n: 1, arrow: "↓"}
 			where := fmt.Sprintf("line %d", mv.Line+1)
-			if mv.File != self {
-				name := rev.changes[mv.File].Path
-				if side == sideNew {
-					name = rev.changes[mv.File].OldPath
-				}
-				where = fmt.Sprintf("%s:%d", path.Base(name), mv.Line+1)
+			switch {
+			case mv.File != self && side == sideOld:
+				where, c.arrow = fmt.Sprintf("%s:%d", path.Base(rev.changes[mv.File].Path), mv.Line+1), "↗"
+			case mv.File != self:
+				where, c.arrow = fmt.Sprintf("%s:%d", path.Base(rev.changes[mv.File].OldPath), mv.Line+1), "↙"
+			case mv.Line < line:
+				c.arrow = "↑"
 			}
-			text := "moved to " + where
+			c.text = "moved to " + where
 			if side == sideNew {
-				text = "moved from " + where
+				c.text = "moved from " + where
 			}
-			start[side] = i
-			chips[side][i] = moveChip{text, *mv, 1}
+			block[side], chips[side][i] = c, c
 		}
 	}
 	return chips
@@ -592,9 +603,9 @@ func (a *App) layoutFile(gtx C) D {
 			f.rebuild()
 			f.scrollTo(f.find(row, side))
 		case clickChipOld:
-			a.jump(f.chips[sideOld][v.old], sideOld)
+			a.jump(*f.chips[sideOld][v.old], sideOld)
 		case clickChipNew:
-			a.jump(f.chips[sideNew][v.new], sideNew)
+			a.jump(*f.chips[sideNew][v.new], sideNew)
 		}
 		gtx.Execute(op.InvalidateCmd{})
 	}
@@ -706,6 +717,9 @@ func (a *App) fileRow(gtx C, vi int) D {
 	size := image.Pt(gtx.Constraints.Max.X, a.cell.height)
 	gtx.Constraints = layout.Exact(size)
 	f.rowWidth, f.pad = size.X, gtx.Dp(6)
+	if f.moves {
+		f.pad += int(1.5 * a.cell.advance) // room for the arrows of moved lines
+	}
 	switch {
 	case v.text != nil:
 		a.drawTextRow(gtx, vi, size.X, v.text)
@@ -789,9 +803,7 @@ func (a *App) lineSpec(row, side, cols int) lineSpec {
 	case r.Kind == diff.Change:
 		s.bg, s.marks, s.markBg = colRowEditNew, r.NewMarks, colMarkAdded
 	}
-	if c, ok := f.chips[side][row]; ok {
-		s.chip = &c
-	}
+	s.chip = f.chips[side][row]
 	s.target = r.Kind != diff.Context && f.targetNew == (side == sideNew) && line >= f.targetLo && line < f.targetHi
 	return s
 }
@@ -811,7 +823,7 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 	if s.target {
 		fillRect(gtx, image.Rect(0, 0, gtx.Dp(3), h), colAccent)
 	}
-	x := float32(gtx.Dp(6))
+	x := float32(f.pad)
 	for _, n := range s.nums[:s.cols] {
 		if n > 0 {
 			str := strconv.Itoa(n)
@@ -868,22 +880,27 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 	}()
 
 	if s.chip != nil {
+		// A moved line has an arrow left of its line number. A click on
+		// it goes to the other end of the move, and the pointer over it
+		// shows where that is.
 		kind := clickChipOld
 		if s.side == sideNew {
 			kind = clickChipNew
 		}
-		m := op.Record(gtx.Ops)
-		d := f.click(gtx, vi, kind).Layout(unbounded(gtx), func(gtx C) D {
+		click := f.click(gtx, vi, kind)
+		stack := op.Offset(image.Pt(gtx.Dp(3), 0)).Push(gtx.Ops)
+		click.Layout(gtx, func(gtx C) D {
 			pointer.CursorPointer.Add(gtx.Ops)
-			return layout.Background{}.Layout(gtx, fill(colMoveChip), func(gtx C) D {
-				l := a.label(s.chip.text, rgb(0xffffff))
-				l.TextSize = a.th.TextSize * 0.85
-				return layout.Inset{Left: 6, Right: 6}.Layout(gtx, l.Layout)
-			})
+			a.drawText(gtx, 0, s.chip.arrow, colMapMoved)
+			return D{Size: image.Pt(f.pad-gtx.Dp(3), h)}
 		})
-		call := m.Stop()
-		defer op.Offset(image.Pt(width-d.Size.X-gtx.Dp(14), (h-d.Size.Y)/2)).Push(gtx.Ops).Pop()
-		call.Add(gtx.Ops)
+		stack.Pop()
+		if click.Hovered() {
+			defer op.Offset(image.Pt(f.pad, 0)).Push(gtx.Ops).Pop()
+			layout.Background{}.Layout(unbounded(gtx), fill(colMoveChip), func(gtx C) D {
+				return layout.Inset{Left: 6, Right: 6}.Layout(gtx, a.label(s.chip.text, rgb(0xffffff)).Layout)
+			})
+		}
 	}
 }
 
