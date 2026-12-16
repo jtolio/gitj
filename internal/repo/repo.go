@@ -8,15 +8,23 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/go-git/go-billy/v5"
+	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/go-git/go-git/v5/storage/filesystem/dotgit"
 )
 
 // MaxBlobSize is the largest file the app loads for display.
@@ -118,16 +126,120 @@ func (r *Repo) Resolves(rev string) bool {
 }
 
 func Open(path string) (*Repo, error) {
-	// Opening the path itself covers bare repositories, which the search
-	// through parent directories does not.
-	r, err := git.PlainOpen(path)
+	gitDir, commonDir, err := findGitDir(path)
 	if err != nil {
-		r, err = git.PlainOpenWithOptions(path, &git.PlainOpenOptions{DetectDotGit: true})
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	var fs billy.Filesystem = osfs.New(gitDir)
+	if commonDir != "" {
+		// A linked worktree keeps HEAD in its own directory and the
+		// objects and branches in the directory of the main repository.
+		fs = dotgit.NewRepositoryFilesystem(fs, osfs.New(commonDir))
+	}
+	st := &storage{filesystem.NewStorage(fs, cache.NewObjectLRUDefault())}
+	// The worktree is not passed on, because only history is read.
+	r, err := git.Open(st, nil)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	return &Repo{r: r, path: path}, nil
+}
+
+// findGitDir returns the Git directory of the repository that path is
+// in: path itself for a bare repository, or the .git of path or of the
+// nearest directory above it. For a linked worktree, commonDir is the Git
+// directory of the main repository, and otherwise it is empty.
+func findGitDir(path string) (gitDir, commonDir string, err error) {
+	dir, err := filepath.Abs(path)
+	if err != nil {
+		return "", "", err
+	}
+	for {
+		dot := filepath.Join(dir, ".git")
+		if info, err := os.Stat(dot); err == nil && info.IsDir() {
+			gitDir = dot
+		} else if err == nil {
+			// A worktree or a submodule has a file that names the directory.
+			data, err := os.ReadFile(dot)
+			if err != nil {
+				return "", "", err
+			}
+			target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+			if !ok {
+				return "", "", fmt.Errorf("%s does not name a Git directory", dot)
+			}
+			gitDir = absFrom(dir, target)
+		} else if isGitDir(dir) {
+			gitDir = dir
+		}
+		if gitDir != "" {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", "", git.ErrRepositoryNotExists
+		}
+		dir = parent
+	}
+	if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		commonDir = absFrom(gitDir, strings.TrimSpace(string(data)))
+	}
+	return gitDir, commonDir, nil
+}
+
+// absFrom resolves a path that may be relative to dir.
+func absFrom(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(dir, path)
+}
+
+// isGitDir reports whether dir looks like a Git directory, as a bare
+// repository is.
+func isGitDir(dir string) bool {
+	for _, name := range []string{"HEAD", "objects", "refs"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ignoredExtensions are repository extensions that do not change how
+// history is read. go-git refuses a repository with any extension it does
+// not implement, so these are hidden from it.
+//
+// worktreeConfig adds a configuration file per worktree. preciousObjects
+// forbids pruning. partialClone names the remote that holds objects left
+// out of the clone, and reading such an object fails where it is needed.
+var ignoredExtensions = []string{"worktreeConfig", "preciousObjects", "partialClone"}
+
+// storage is a repository on disk whose configuration leaves out the
+// ignored extensions.
+type storage struct {
+	*filesystem.Storage
+}
+
+func (s *storage) Config() (*config.Config, error) {
+	c, err := s.Storage.Config()
+	if err != nil || c.Raw == nil || !c.Raw.HasSection("extensions") {
+		return c, err
+	}
+	section := c.Raw.Section("extensions")
+	for _, name := range ignoredExtensions {
+		// Option names are matched without regard to case.
+		for _, o := range section.Options {
+			if strings.EqualFold(o.Key, name) {
+				section.RemoveOption(o.Key)
+				break
+			}
+		}
+	}
+	if len(section.Options) == 0 {
+		c.Raw.RemoveSection("extensions")
+	}
+	return c, nil
 }
 
 // Log loads the limit most recent commits reachable from a starting point.

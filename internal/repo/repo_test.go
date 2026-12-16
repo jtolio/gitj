@@ -192,3 +192,51 @@ commit change
 		t.Errorf("gone content = %+v, %v", c, err)
 	}
 }
+
+// A repository may be opened from a subdirectory, as a bare repository,
+// and as a linked worktree, also when it uses extensions that do not
+// matter for reading history.
+func TestOpenLayouts(t *testing.T) {
+	dir := script(t, `
+mkdir -p sub/dir
+commit one sub/dir/file
+commit two
+git config extensions.worktreeConfig true
+git config extensions.preciousObjects true
+git worktree add -q ../linked -b other
+git clone -q --bare . ../bare.git
+(cd ../linked && commit three)
+`)
+	parent := filepath.Dir(dir)
+	t.Cleanup(func() { os.RemoveAll(filepath.Join(parent, "linked")); os.RemoveAll(filepath.Join(parent, "bare.git")) })
+	tests := []struct{ path, want string }{
+		{dir, "two one"},
+		{filepath.Join(dir, "sub", "dir"), "two one"},
+		{filepath.Join(parent, "bare.git"), "two one"},
+		{filepath.Join(parent, "linked"), "three two one"},
+	}
+	for _, tt := range tests {
+		r, err := Open(tt.path)
+		if err != nil {
+			t.Errorf("Open(%s): %v", tt.path, err)
+			continue
+		}
+		h, err := r.Log(10, false, "")
+		if err != nil {
+			t.Errorf("Log in %s: %v", tt.path, err)
+			continue
+		}
+		if got := subjects(h); got != tt.want {
+			t.Errorf("history of %s = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+	if _, err := Open(t.TempDir()); err == nil {
+		t.Error("Open of a directory outside any repository did not fail")
+	}
+
+	// An extension that changes the object format is still refused.
+	sha256 := script(t, "commit one\ngit config core.repositoryformatversion 1\ngit config extensions.objectFormat sha256\n")
+	if _, err := Open(sha256); err == nil {
+		t.Error("Open of a repository with another object format did not fail")
+	}
+}
