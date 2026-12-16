@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"gioui.org/f32"
+	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -39,9 +40,10 @@ type treePanel struct {
 	// path. Other directories are open when they contain a change.
 	userOpen map[string]bool
 
-	toggle [2]widget.Clickable
-	list   widget.List
-	cursor int // index into visible that the keyboard moves from
+	toggle    [2]widget.Clickable
+	list      widget.List
+	rowHeight int // height of a list row in pixels, as last laid out
+	cursor    int // index into visible that the keyboard moves from
 }
 
 // build creates the tree for a review: every file at the reviewed commit,
@@ -249,11 +251,21 @@ func (a *App) layoutTree(gtx C) D {
 			)
 		},
 		func(gtx C) D {
+			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+			event.Op(gtx.Ops, t)
+			if pos, ok := secondaryPress(gtx, t); ok {
+				if i := rowAt(&t.list, pos.Y, t.rowHeight); i >= 0 && i < len(t.visible) {
+					a.focus = panelTree
+					a.treeMenu(t.visible[i])
+				}
+			}
 			return material.List(a.th, &t.list).Layout(gtx, len(t.visible), func(gtx C, i int) D {
 				if t.visible[i].click.Clicked(gtx) {
 					clicked = i
 				}
-				return a.treeRow(gtx, i, t.visible[i])
+				d := a.treeRow(gtx, i, t.visible[i])
+				t.rowHeight = d.Size.Y
+				return d
 			})
 		},
 	)

@@ -12,10 +12,12 @@ import (
 	"strings"
 
 	"gioui.org/app"
+	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -59,6 +61,8 @@ type App struct {
 
 	help      bool // the controls overlay is shown
 	helpClick widget.Clickable
+	menu      contextMenu
+	pressed   f32.Point // window position of the last pointer press
 
 	history historyPanel
 	tree    treePanel
@@ -218,6 +222,8 @@ func (a *App) Layout(gtx C) D {
 	a.measure(gtx)
 	a.handleKeys(gtx)
 	paint.Fill(gtx.Ops, colBg)
+	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+	a.trackPointer(gtx)
 	d := a.vsplit.Layout(gtx,
 		a.layoutHistory,
 		func(gtx C) D {
@@ -231,6 +237,9 @@ func (a *App) Layout(gtx C) D {
 	)
 	if a.help {
 		a.layoutHelp(gtx)
+	}
+	if a.menu.open {
+		a.layoutMenu(gtx)
 	}
 	return d
 }
@@ -291,8 +300,8 @@ func (a *App) handleKeys(gtx C) {
 }
 
 func (a *App) key(name key.Name, shift bool) {
-	if a.help {
-		a.help = false // any key closes the overlay
+	if a.help || a.menu.open {
+		a.help, a.menu.open = false, false // any key closes an overlay
 		return
 	}
 	if name == "?" || name == "/" && shift {
@@ -385,6 +394,7 @@ Mouse:
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged
   drag over code          select it, then ctrl-C copies it (shift-click extends)
+  right-click             menu to copy the selection, a path, or a commit's hash or subject
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
 

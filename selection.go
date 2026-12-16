@@ -2,12 +2,10 @@ package main
 
 import (
 	"image"
-	"io"
 	"math"
 	"strings"
 
 	"gioui.org/f32"
-	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/op"
@@ -153,6 +151,10 @@ func (a *App) selectionEvent(gtx C, e pointer.Event) {
 	s := &f.sel
 	switch e.Kind {
 	case pointer.Press:
+		if e.Buttons == pointer.ButtonSecondary {
+			a.focus = panelFile
+			a.fileMenu(e.Position)
+		}
 		if e.Buttons != pointer.ButtonPrimary || len(f.vrows) == 0 {
 			return
 		}
@@ -203,6 +205,6 @@ func (a *App) copySelection(gtx C) {
 		text = a.history.idText.SelectedText()
 	}
 	if text != "" {
-		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
+		a.copyText(gtx, text)
 	}
 }

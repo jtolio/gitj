@@ -1,0 +1,164 @@
+package main
+
+import (
+	"image"
+	"io"
+	"math"
+	"strings"
+
+	"gioui.org/f32"
+	"gioui.org/io/clipboard"
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/widget"
+)
+
+// menuItem is one entry of the context menu. An item without an action
+// is shown dimmed.
+type menuItem struct {
+	label string
+	do    func(gtx C)
+}
+
+// contextMenu is the menu that a right-click opens.
+type contextMenu struct {
+	open   bool
+	pos    image.Point // window position of its top left corner
+	items  []menuItem
+	clicks []widget.Clickable
+	scrim  widget.Clickable // the rest of the window, which closes the menu
+}
+
+// trackPointer records where in the window the pointer was last pressed.
+// Panels learn of presses in their own coordinates, and the menu needs
+// the window position to open at.
+func (a *App) trackPointer(gtx C) {
+	event.Op(gtx.Ops, a)
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: a, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(pointer.Event); ok {
+			a.pressed = e.Position
+		}
+	}
+}
+
+// openMenu shows a context menu at the last pressed position.
+func (a *App) openMenu(items ...menuItem) {
+	a.menu = contextMenu{open: true, pos: a.pressed.Round(), items: items, clicks: make([]widget.Clickable, len(items))}
+}
+
+func (a *App) copyText(gtx C, text string) {
+	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
+}
+
+// secondaryPress reports the position of a right-click in the area that
+// tag was registered for.
+func secondaryPress(gtx C, tag event.Tag) (pos f32.Point, ok bool) {
+	for {
+		ev, more := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !more {
+			return pos, ok
+		}
+		if e, isPointer := ev.(pointer.Event); isPointer && e.Buttons == pointer.ButtonSecondary {
+			pos, ok = e.Position, true
+		}
+	}
+}
+
+// rowAt returns the index of the list row at vertical position y, for a
+// list whose rows all have the given height.
+func rowAt(l *widget.List, y float32, rowHeight int) int {
+	if rowHeight <= 0 {
+		return -1
+	}
+	return l.Position.First + int(math.Floor(float64(y+float32(l.Position.Offset))/float64(rowHeight)))
+}
+
+func (a *App) commitMenu(i int) {
+	c := a.history.hist.Commits[i]
+	a.openMenu(
+		menuItem{"Copy hash", func(gtx C) { a.copyText(gtx, c.Hash.String()) }},
+		menuItem{"Copy subject", func(gtx C) { a.copyText(gtx, c.Subject) }},
+	)
+}
+
+func (a *App) treeMenu(n *node) {
+	a.openMenu(menuItem{"Copy path", func(gtx C) { a.copyText(gtx, strings.TrimSuffix(n.path, "/")) }})
+}
+
+// fileMenu opens the menu for a right-click at pos in the code list.
+func (a *App) fileMenu(pos f32.Point) {
+	f := &a.file
+	copy := menuItem{label: "Copy"}
+	if !f.sel.empty() {
+		copy.do = a.copySelection
+	}
+	a.openMenu(
+		copy,
+		menuItem{"Select all", func(C) {
+			if len(f.vrows) == 0 {
+				return
+			}
+			side, _ := f.locate(pos, a.cell, -2)
+			f.sel = selection{side: side, placed: true, head: textPos{len(f.vrows) - 1, math.MaxInt32}}
+		}},
+		menuItem{"Copy path", func(gtx C) { a.copyText(gtx, f.path) }},
+	)
+}
+
+// layoutMenu draws the open context menu over the window. Choosing an
+// item or clicking elsewhere closes it.
+func (a *App) layoutMenu(gtx C) {
+	m := &a.menu
+	closed := m.scrim.Clicked(gtx)
+	for i := range m.items {
+		if m.clicks[i].Clicked(gtx) && m.items[i].do != nil {
+			m.items[i].do(gtx)
+			closed = true
+		}
+	}
+	if closed {
+		m.open = false
+		gtx.Execute(op.InvalidateCmd{})
+		return
+	}
+	window := gtx.Constraints.Max
+	m.scrim.Layout(gtx, func(gtx C) D { return D{Size: window} })
+
+	rec := op.Record(gtx.Ops)
+	d := layout.Background{}.Layout(unbounded(gtx), fill(colHover), func(gtx C) D {
+		return layout.UniformInset(1).Layout(gtx, func(gtx C) D {
+			rows := make([]layout.FlexChild, len(m.items))
+			for i, item := range m.items {
+				rows[i] = layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Dp(150)
+					return m.clicks[i].Layout(gtx, func(gtx C) D {
+						bg, fg := colPanelHead, colFg
+						switch {
+						case item.do == nil:
+							fg = colGutter
+						case m.clicks[i].Hovered():
+							bg = colSelected
+						}
+						return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
+							return layout.Inset{Left: 12, Right: 12, Top: 4, Bottom: 4}.Layout(gtx, a.label(item.label, fg).Layout)
+						})
+					})
+				})
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+		})
+	})
+	call := rec.Stop()
+	// Keep the menu inside the window.
+	pos := image.Pt(min(m.pos.X, window.X-d.Size.X), min(m.pos.Y, window.Y-d.Size.Y))
+	defer op.Offset(pos).Push(gtx.Ops).Pop()
+	defer clip.Rect{Max: d.Size}.Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+}

@@ -10,6 +10,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/io/clipboard"
+	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
@@ -56,14 +57,15 @@ type historyPanel struct {
 	// The text of a row starts right after its own part of the graph.
 	lanes []int
 
-	list   widget.List
-	clicks []widget.Clickable // one per commit
-	arrows []widget.Clickable // one per commit, used by merges that own a branch
-	more   widget.Clickable
-	idText widget.Selectable // the commit ID in the header
-	copyID widget.Clickable  // the button that copies the commit ID
-	copied time.Time         // when the commit ID was last copied
-	toggle [2]widget.Clickable
+	list      widget.List
+	rowHeight int                // height of a list row in pixels, as last laid out
+	clicks    []widget.Clickable // one per commit
+	arrows    []widget.Clickable // one per commit, used by merges that own a branch
+	more      widget.Clickable
+	idText    widget.Selectable // the commit ID in the header
+	copyID    widget.Clickable  // the button that copies the commit ID
+	copied    time.Time         // when the commit ID was last copied
+	toggle    [2]widget.Clickable
 
 	// sel is the selected commits from newest to oldest, connected by
 	// parent links. selected flags the same commits.
@@ -357,6 +359,14 @@ func (a *App) layoutHistory(gtx C) D {
 				a.label("Author", colDim).Layout, a.label("Date", colDim).Layout)
 		},
 		func(gtx C) D {
+			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+			event.Op(gtx.Ops, h)
+			if pos, ok := secondaryPress(gtx, h); ok {
+				if k := rowAt(&h.list, pos.Y, h.rowHeight); k >= 0 && k < len(h.display) {
+					a.focus = panelHistory
+					a.commitMenu(h.display[k])
+				}
+			}
 			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
 				if k == len(h.display) {
 					return material.Clickable(gtx, &h.more, func(gtx C) D {
@@ -376,7 +386,9 @@ func (a *App) layoutHistory(gtx C) D {
 				if h.arrows[i].Clicked(gtx) {
 					apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
 				}
-				return a.commitRow(gtx, k)
+				d := a.commitRow(gtx, k)
+				h.rowHeight = d.Size.Y
+				return d
 			})
 		},
 	)
