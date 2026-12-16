@@ -82,9 +82,9 @@ type historyPanel struct {
 	copyID    widget.Clickable  // the button that copies the commit ID
 	copied    time.Time         // when the commit ID was last copied
 	// refresh and submit are the buttons that act on the merge request.
-	refresh, submit widget.Clickable
-	dismiss         widget.Clickable // the error message, which a click removes
-	toggle          [2]widget.Clickable
+	refresh, submit, approve widget.Clickable
+	dismiss                  widget.Clickable // the error message, which a click removes
+	toggle                   [2]widget.Clickable
 
 	// sel is the selected commits from newest to oldest, connected by
 	// parent links. selected flags the same commits.
@@ -469,9 +469,6 @@ func (a *App) layoutHistory(gtx C) D {
 			if n := len(h.sel); n > 0 {
 				title = fmt.Sprintf("%d of %d commits selected", n, len(h.nodes))
 			}
-			if a.status != "" {
-				title = a.status
-			}
 			if h.dismiss.Clicked(gtx) {
 				a.err = nil
 			}
@@ -487,9 +484,9 @@ func (a *App) layoutHistory(gtx C) D {
 				h.copied = gtx.Now
 			}
 			// The button confirms a copy for a moment.
-			copyLabel := "copy"
+			copyLabel := "Copy"
 			if until := h.copied.Add(1500 * time.Millisecond); gtx.Now.Before(until) {
-				copyLabel = "copied"
+				copyLabel = "Copied"
 				gtx.Execute(op.InvalidateCmd{At: until})
 			}
 			description := func(gtx C) D {
@@ -510,10 +507,26 @@ func (a *App) layoutHistory(gtx C) D {
 							return D{}
 						}
 						children := []layout.FlexChild{a.headerButton(&h.refresh, "Refresh", false, a.refreshMR)}
+						// The approval button is filled once the user has
+						// approved, and then takes the approval back.
+						approve := "Approve"
+						if a.mr.Approved {
+							approve = "Approved ✓"
+						}
+						children = append(children, a.headerButton(&h.approve, approve, a.mr.Approved, a.toggleApproval))
 						if n := a.mr.Drafts(); n > 0 {
 							children = append(children, a.headerButton(&h.submit, fmt.Sprintf("Submit review (%d)", n), true, a.submitReview))
 						}
-						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D { return layout.Flex{}.Layout(gtx, children...) })
+						// What the forge is being asked to do shows beside
+						// the buttons until it is done.
+						if a.status != "" {
+							children = append(children, layout.Rigid(func(gtx C) D {
+								return layout.Inset{Left: 12}.Layout(gtx, a.label(a.status, colDraft).Layout)
+							}))
+						}
+						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+						})
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
 					layout.Rigid(func(gtx C) D {

@@ -80,6 +80,7 @@ type History struct {
 type Repo struct {
 	mu   sync.Mutex
 	r    *git.Repository
+	st   *storage
 	path string
 }
 
@@ -117,12 +118,21 @@ func ParseHash(s string) Hash {
 func (r *Repo) Resolves(rev string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	h, err := r.r.ResolveRevision(plumbing.Revision(rev))
-	if err != nil {
-		return false
+	resolves := func() bool {
+		h, err := r.r.ResolveRevision(plumbing.Revision(rev))
+		if err != nil {
+			return false
+		}
+		_, err = r.r.CommitObject(*h)
+		return err == nil
 	}
-	_, err = r.r.CommitObject(*h)
-	return err == nil
+	if resolves() {
+		return true
+	}
+	// The commit may be in a pack that a fetch added since the packs
+	// were last listed.
+	r.st.Reindex()
+	return resolves()
 }
 
 func Open(path string) (*Repo, error) {
@@ -142,7 +152,7 @@ func Open(path string) (*Repo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &Repo{r: r, path: path}, nil
+	return &Repo{r: r, st: st, path: path}, nil
 }
 
 // findGitDir returns the Git directory of the repository that path is

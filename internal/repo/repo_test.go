@@ -240,3 +240,48 @@ git clone -q --bare . ../bare.git
 		t.Error("Open of a repository with another object format did not fail")
 	}
 }
+
+// A commit that arrives in a new pack while the repository is open is
+// found.
+func TestResolvesAfterFetch(t *testing.T) {
+	dir := script(t, `
+commit one
+git clone -q --bare . ../origin.git
+git remote add origin ../origin.git
+`)
+	parent := filepath.Dir(dir)
+	t.Cleanup(func() {
+		os.RemoveAll(filepath.Join(parent, "origin.git"))
+		os.RemoveAll(filepath.Join(parent, "other"))
+	})
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another clone adds commits to the origin, which are then fetched
+	// as a pack, not as loose objects.
+	out, err := exec.Command("sh", "-ec", `
+cd "$1/.."
+git clone -q origin.git other
+cd other
+git config user.name T
+git config user.email t@example.com
+for i in 1 2 3; do echo $i >> file; git commit -q -am "more $i"; done
+git push -q origin HEAD:refs/heads/more
+git rev-parse HEAD
+`, "sh", dir).Output()
+	if err != nil {
+		t.Fatalf("script: %v", err)
+	}
+	hash := strings.TrimSpace(string(out))
+	if r.Resolves(hash) {
+		t.Fatal("the commit resolves before it is fetched")
+	}
+	fetch := exec.Command("git", "-C", dir, "-c", "fetch.unpackLimit=1", "fetch", "-q", "origin", "refs/heads/more")
+	if out, err := fetch.CombinedOutput(); err != nil {
+		t.Fatalf("fetch: %v\n%s", err, out)
+	}
+	if !r.Resolves(hash) {
+		t.Error("the commit does not resolve after it is fetched")
+	}
+}

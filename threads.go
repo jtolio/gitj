@@ -328,16 +328,11 @@ func (a *App) infoRows(cols int) []*textRow {
 		for _, u := range mr.Approvers {
 			names = append(names, u.Name)
 		}
-		approved, action := "nobody yet", "approve"
+		approved := "nobody yet"
 		if len(names) > 0 {
 			approved = strings.Join(names, ", ")
 		}
-		if mr.Approved {
-			action = "revoke my approval"
-		}
-		field("Approved:", approved+"    ", link(action, func() {
-			a.forgeDo("Updating approval", func(ctx context.Context) error { return a.forge.Approve(ctx, !mr.Approved) })
-		}))
+		field("Approved:", approved)
 		if n := mr.Drafts(); n > 0 {
 			field("Drafts:", fmt.Sprintf("%d not published    ", n), link("submit review", a.submitReview))
 		}
@@ -495,6 +490,23 @@ func (a *App) editNote(t *forge.Thread, n *forge.Note) {
 func (a *App) deleteNote(t *forge.Thread, n *forge.Note) {
 	a.confirmDelete = nil
 	a.forgeDo("Deleting comment", func(ctx context.Context) error { return a.forge.Delete(ctx, t, n) })
+}
+
+// toggleApproval approves the merge request, or takes the approval of
+// the user back. It asks first, because others see an approval and may
+// act on it.
+func (a *App) toggleApproval() {
+	approve := !a.mr.Approved
+	label, doing := "Approve "+a.mr.ID, "Approving"
+	if !approve {
+		label, doing = "Take back my approval of "+a.mr.ID, "Taking back the approval"
+	}
+	a.openMenu(
+		menuItem{label, func(C) {
+			a.forgeDo(doing, func(ctx context.Context) error { return a.forge.Approve(ctx, approve) })
+		}},
+		menuItem{"Cancel", func(C) {}},
+	)
 }
 
 // submitReview asks before it publishes the drafts, because others are

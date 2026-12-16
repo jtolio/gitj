@@ -79,7 +79,7 @@ merged keep the line to their fork point.
 - Shift-click another commit to select every commit between the two, when a
   chain of parent links connects them.
 - The header shows the hash of the selected commit, or the range that a longer
-  selection is compared over. The text can be selected, and "copy" copies it.
+  selection is compared over. The text can be selected, and "Copy" copies it.
 - "Branches | Merges only" hides the commits of merged branches, so that each
   merge is one row. The arrow on a merge row opens that one branch.
 
@@ -182,7 +182,8 @@ Tree rows count the comments on them:
 - "Submit review" in the header publishes all drafts, after asking.
 - A thread has links to reply, to resolve or reopen it, and to edit or delete
   your own comments.
-- The first tree entry has a link to approve the merge request.
+- "Approve" in the header approves the merge request, after asking. Once you
+  have approved, the button reads "Approved ✓" and takes the approval back.
 - "Refresh", or the `r` key, reloads the merge request.
 
 New comments go on the current version of the merge request, or on one of its

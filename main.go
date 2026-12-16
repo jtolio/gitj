@@ -515,7 +515,7 @@ Mouse:
   click a commit          select it, or clear the selection if it is the only one
   shift-click a commit    select the commits between it and the last clicked one
   drag over the hash      select it, then ctrl-C copies the selection
-  click "copy"            copy the full hash (a range copies as from..to)
+  click "Copy"            copy the full hash (a range copies as from..to)
   click a move arrow      jump to the other end of the moved block (hover shows where)
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged

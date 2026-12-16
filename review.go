@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -52,13 +53,16 @@ func openReview(r *repo.Repo, ref string) (forge.Forge, *forge.Review, error) {
 // The ref of the review is fetched first. Where it does not hold the
 // head, as can be after a merge, the head is fetched by its hash.
 func fetchReview(r *repo.Repo, mr *forge.Review) error {
+	// What git reports is shown only when neither fetch brings the head,
+	// since the first one fails for a merge request whose ref is gone.
 	var failure error
+	var output bytes.Buffer
 	for _, what := range []string{mr.FetchRef, mr.Head} {
 		if r.Resolves(mr.Head) {
 			return nil
 		}
 		cmd := exec.Command("git", "-C", r.Path(), "fetch", "--quiet", mr.Remote, what)
-		cmd.Stderr = os.Stderr
+		cmd.Stderr = &output
 		if err := cmd.Run(); err != nil {
 			failure = fmt.Errorf("git fetch %s %s: %w", mr.Remote, what, err)
 		}
@@ -66,6 +70,7 @@ func fetchReview(r *repo.Repo, mr *forge.Review) error {
 	if r.Resolves(mr.Head) {
 		return nil
 	}
+	os.Stderr.Write(output.Bytes())
 	if failure == nil {
 		failure = fmt.Errorf("commit %s, the head of %s, is not in %s", mr.Head, mr.ID, mr.FetchRef)
 	}
