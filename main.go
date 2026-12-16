@@ -273,12 +273,18 @@ func (a *App) handleKeys(gtx C) {
 	for {
 		ev, ok := gtx.Event(
 			key.Filter{Name: key.NameTab, Optional: key.ModShift},
+			key.Filter{Name: "C", Required: key.ModShortcut},
 			key.Filter{Optional: key.ModShift},
 		)
 		if !ok {
 			break
 		}
-		if e, ok := ev.(key.Event); ok && e.State == key.Press {
+		e, ok := ev.(key.Event)
+		switch {
+		case !ok || e.State != key.Press:
+		case e.Modifiers.Contain(key.ModShortcut):
+			a.copySelection(gtx)
+		default:
 			a.key(e.Name, e.Modifiers.Contain(key.ModShift))
 		}
 	}
@@ -378,6 +384,7 @@ Mouse:
   click a "moved" label   jump to the other end of the moved block
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged
+  drag over code          select it, then ctrl-C copies it (shift-click extends)
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
 

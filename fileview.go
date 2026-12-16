@@ -60,7 +60,11 @@ type filePanel struct {
 	scrollX int // horizontal scroll in pixels
 	clicks  map[int]*widget.Clickable
 	clicked int // key of the element clicked in this frame, or -1
-	nav     int // list row that the last jump to a change went to
+
+	sel      selection
+	rowWidth int // width of a list row in pixels, as last laid out
+	pad      int // space left of the line numbers in pixels
+	nav      int // list row that the last jump to a change went to
 
 	// The lines from targetLo up to targetHi on one side are marked as the
 	// destination of the last jump to the other end of a move.
@@ -178,6 +182,7 @@ func moveChips(rev *review, self int, rows []diff.Row) [2]map[int]moveChip {
 func (f *filePanel) rebuild() {
 	f.vrows = f.vrows[:0]
 	f.clicks = map[int]*widget.Clickable{}
+	f.sel = selection{}
 	f.plain = true
 	for _, r := range f.rows {
 		if r.Kind != diff.Context {
@@ -558,21 +563,30 @@ func (a *App) layoutFilePanel(gtx C) D {
 			if message != "" {
 				return layout.Center.Layout(gtx, a.label(message, colDim).Layout)
 			}
-			// The list takes vertical scrolling. Horizontal scrolling,
-			// which a wheel sends while shift is held, moves the code.
-			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-			event.Op(gtx.Ops, f)
-			for {
-				ev, ok := gtx.Event(pointer.Filter{Target: f, Kinds: pointer.Scroll,
-					ScrollX: pointer.ScrollRange{Min: -f.scrollX, Max: 1 << 20}})
-				if !ok {
-					break
-				}
-				if e, ok := ev.(pointer.Event); ok {
-					f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
-				}
-			}
 			list := func(gtx C) D {
+				// The list takes vertical scrolling. Horizontal scrolling,
+				// which a wheel sends while shift is held, moves the code.
+				// Presses and drags select code.
+				size := gtx.Constraints.Max
+				defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+				pointer.CursorText.Add(gtx.Ops)
+				event.Op(gtx.Ops, f)
+				for {
+					ev, ok := gtx.Event(pointer.Filter{Target: f,
+						Kinds:   pointer.Scroll | pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel,
+						ScrollX: pointer.ScrollRange{Min: -f.scrollX, Max: 1 << 20}})
+					if !ok {
+						break
+					}
+					if e, ok := ev.(pointer.Event); ok {
+						if e.Kind == pointer.Scroll {
+							f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
+						} else {
+							a.selectionEvent(gtx, e)
+						}
+					}
+				}
+				a.scrollSelection(gtx, size)
 				return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
 			}
 			if f.plain {
@@ -588,6 +602,7 @@ func (a *App) fileRow(gtx C, vi int) D {
 	v := f.vrows[vi]
 	size := image.Pt(gtx.Constraints.Max.X, a.cell.height)
 	gtx.Constraints = layout.Exact(size)
+	f.rowWidth, f.pad = size.X, gtx.Dp(6)
 	switch {
 	case v.fold > 0:
 		return f.click(gtx, vi, clickFold).Layout(gtx, func(gtx C) D {
@@ -724,6 +739,13 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 		defer op.Offset(image.Pt(codeX-f.scrollX, 0)).Push(gtx.Ops).Pop()
 		for _, m := range s.marks {
 			fillRect(gtx, image.Rect(int(col(m.Start)), 0, int(col(m.End)), h), s.markBg)
+		}
+		if from, to, ok := f.selectedCols(vi, s.side); ok {
+			// One cell past the end of the line stands for its line break.
+			end := utf8.RuneCountInString(text) + 1
+			if from, to = min(from, end), min(to, end); to > from {
+				fillRect(gtx, image.Rect(int(float32(from)*adv), 0, int(float32(to)*adv), h), colTextSelected)
+			}
 		}
 		if s.hl == nil {
 			a.drawText(gtx, 0, text, colFg)

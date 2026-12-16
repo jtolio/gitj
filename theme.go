@@ -49,18 +49,19 @@ var (
 	colAdded     = rgb(0x73c991)
 	colDeleted   = rgb(0xf14c4c)
 
-	colRowRemoved  = rgb(0x4b1818)
-	colRowAdded    = rgb(0x1e3a1e)
-	colRowEditOld  = rgb(0x3a2a1a)
-	colRowEditNew  = rgb(0x2a3a1a)
-	colMarkRemoved = rgb(0x8a3030)
-	colMarkAdded   = rgb(0x2f7a2f)
-	colRowMoved    = rgb(0x2a2a4a)
-	colMoveChip    = rgb(0x4a4a8a)
-	colMapMoved    = rgb(0x8080e8)
-	colRowAbsent   = rgb(0x191a1c)
-	colRowFold     = rgb(0x25262a)
-	colGutter      = rgb(0x6b6b6b)
+	colRowRemoved   = rgb(0x4b1818)
+	colRowAdded     = rgb(0x1e3a1e)
+	colRowEditOld   = rgb(0x3a2a1a)
+	colRowEditNew   = rgb(0x2a3a1a)
+	colMarkRemoved  = rgb(0x8a3030)
+	colMarkAdded    = rgb(0x2f7a2f)
+	colRowMoved     = rgb(0x2a2a4a)
+	colMoveChip     = rgb(0x4a4a8a)
+	colTextSelected = color.NRGBA{R: 0x4f, G: 0x8f, B: 0xe0, A: 0x70}
+	colMapMoved     = rgb(0x8080e8)
+	colRowAbsent    = rgb(0x191a1c)
+	colRowFold      = rgb(0x25262a)
+	colGutter       = rgb(0x6b6b6b)
 
 	laneColors = []color.NRGBA{
 		rgb(0x6cb6ff), rgb(0xc586c0), rgb(0xe5a04b), rgb(0x73c991),

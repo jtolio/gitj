@@ -208,6 +208,7 @@ func (h *historyPanel) setOpen(i int, open bool) {
 
 func (h *historyPanel) setSelection(sel []int, anchor int) {
 	h.sel, h.anchor = sel, anchor
+	h.idText.ClearSelection()
 	h.selected = make([]bool, len(h.hist.Commits))
 	for _, i := range sel {
 		h.selected[i] = true
