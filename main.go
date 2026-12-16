@@ -147,6 +147,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 	a.tree.list.Axis = layout.Vertical
 	a.file.list.Axis = layout.Vertical
 	a.file.split = true
+	a.file.wrap = true
 	a.tree.changedOnly = true
 	a.tree.userOpen = map[string]bool{}
 	a.threadOpen = map[string]bool{}
