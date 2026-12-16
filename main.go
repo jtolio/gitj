@@ -523,7 +523,7 @@ const keyHelp = `
 Mouse:
   click a commit          select it, or clear the selection if it is the only one
   shift-click a commit    select the commits between it and the last clicked one
-  drag over the hash      select it, then ctrl-C copies the selection
+  click the hash          select all of it, or drag to select a part, then ctrl-C copies
   click "Copy"            copy the full hash (a range copies as from..to)
   click a move arrow      jump to the other end of the moved block (hover shows where)
   click a fold            show the hidden unchanged lines

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gioui.org/f32"
 	"gioui.org/io/clipboard"
@@ -80,8 +81,12 @@ type historyPanel struct {
 	more      widget.Clickable
 	idText    widget.Selectable // the commit ID in the header
 	idPrimary primaryText       // the selection in the commit ID, for the primary selection
-	copyID    widget.Clickable  // the button that copies the commit ID
-	copied    time.Time         // when the commit ID was last copied
+	// idTag receives the clicks on the commit ID, and idPress is where
+	// the pointer went down.
+	idTag   bool
+	idPress f32.Point
+	copyID  widget.Clickable // the button that copies the commit ID
+	copied  time.Time        // when the commit ID was last copied
 	// refresh and submit are the buttons that act on the merge request.
 	refresh, submit, approve widget.Clickable
 	dismiss                  widget.Clickable // the error message, which a click removes
@@ -507,7 +512,31 @@ func (a *App) layoutHistory(gtx C) D {
 						// with ctrl-C, like any text.
 						l := a.code(id, colFg)
 						l.State, l.SelectionColor = &h.idText, colSelected
+						// A click that is not a drag selects the whole ID.
+						// The text handles the pointer itself, so the click
+						// is watched from the area around it.
+						rec := op.Record(gtx.Ops)
 						d := layout.Inset{Left: 16, Right: 8}.Layout(gtx, l.Layout)
+						call := rec.Stop()
+						area := clip.Rect{Max: d.Size}.Push(gtx.Ops)
+						event.Op(gtx.Ops, &h.idTag)
+						call.Add(gtx.Ops)
+						area.Pop()
+						for {
+							ev, ok := gtx.Event(pointer.Filter{Target: &h.idTag, Kinds: pointer.Press | pointer.Release})
+							if !ok {
+								break
+							}
+							e, ok := ev.(pointer.Event)
+							switch {
+							case !ok:
+							case e.Kind == pointer.Press:
+								h.idPress = e.Position
+							case e.Position.Sub(h.idPress) == (f32.Point{}) && h.idText.SelectionLen() == 0:
+								h.idText.SetCaret(0, utf8.RuneCountInString(id))
+								gtx.Execute(op.InvalidateCmd{})
+							}
+						}
 						// Text selected in the ID is offered for a paste
 						// with the middle button. The selection is read
 						// after the layout, which applies this frame's

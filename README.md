@@ -91,7 +91,7 @@ merged keep the line to their fork point.
 - Shift-click another commit to select every commit between the two, when a
   chain of parent links connects them.
 - The header shows the hash of the selected commit, or the range that a longer
-  selection is compared over. The text can be selected, and "Copy" copies it.
+  selection is compared over. A click on it selects it, a drag selects a part, and "Copy" copies it.
 - "Branches | Merges only" hides the commits of merged branches, so that each
   merge is one row. The arrow on a merge row opens that one branch.
 
