@@ -35,6 +35,15 @@ The result is one binary. At run time it needs libc, EGL, and the Wayland or
 X11 client libraries. It runs on Wayland and on X11. Windows and macOS builds
 have not been tried.
 
+To give the window an icon on a Linux desktop, install the desktop entry and
+the icon, with `gitj` on your `PATH`:
+
+```
+cp desktop/gitj.desktop ~/.local/share/applications/
+mkdir -p ~/.local/share/icons/hicolor/scalable/apps
+cp desktop/gitj.svg ~/.local/share/icons/hicolor/scalable/apps/
+```
+
 To build without the GitLab backend:
 
 ```
@@ -101,8 +110,10 @@ Within a directory, files that share a name are listed with definitions first
 and tests last: `foo.proto`, `foo.h`, `foo.cc`, `foo_test.cc`. The `]` and `[`
 keys move through the changed files in that order.
 
-The first entry, "Commit message", shows the hash, parents, author, dates and
-message of every selected commit.
+The first entry, "Commit message", shows the hash, parents, author, committer,
+dates, refs and message of every selected commit. With no commit selected, the
+tree shows the files at the top of the history with nothing marked, and the
+first entry says so.
 
 ## The file panel
 
@@ -212,6 +223,7 @@ commits when that commit alone is selected. That is what GitLab accepts.
 | `internal/diff` | line and word diffs, moved lines, three-way merge |
 | `internal/forge` | what a forge backend provides, and the config file |
 | `internal/forge/gitlab` | the GitLab backend |
+| `desktop` | the desktop entry and the icon |
 | `mockups` | the comparison of Gio, egui and GPUI that led to Gio |
 
 A forge backend implements the `Forge` interface in `internal/forge` and

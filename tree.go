@@ -115,6 +115,8 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 		info = name
 	} else if n := len(rev.commits); n > 1 {
 		info = fmt.Sprintf("%d commit messages", n)
+	} else if n == 0 {
+		info = "No commit selected"
 	}
 
 	infoNode := &node{name: info, path: infoPath, parent: root}

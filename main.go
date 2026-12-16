@@ -178,7 +178,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 // tip of the history.
 func (a *App) startReview() {
 	h := &a.history
-	rev := &review{from: h.hist.Tip, to: h.hist.Tip, commits: []repo.Hash{h.hist.Tip}}
+	rev := &review{from: h.hist.Tip, to: h.hist.Tip}
 	if len(h.sel) > 0 {
 		rev.to = h.hist.Commits[h.sel[0]].Hash
 		rev.from = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent
@@ -629,6 +629,9 @@ or the current directory:
 		}
 		rev = mr.Head
 	}
+	// The desktop finds the icon of the window through this name, which
+	// is that of the installed desktop entry.
+	app.ID = "gitj"
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("gitj"), app.Size(1600, 1000))

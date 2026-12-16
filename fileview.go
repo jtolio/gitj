@@ -1011,6 +1011,8 @@ func (a *App) openInfo() {
 		f.title = a.rev.title(a.mr)
 	case n > 1:
 		f.title = fmt.Sprintf("%d commit messages", n)
+	case n == 0:
+		f.title = "No commit selected"
 	default:
 		f.title = "Commit message"
 	}

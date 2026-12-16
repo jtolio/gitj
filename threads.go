@@ -18,6 +18,7 @@ import (
 
 	"github.com/jtolio/gitj/internal/diff"
 	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 // textRow is a list row of the file panel that holds text other than
@@ -422,6 +423,18 @@ func (a *App) infoRows(cols int) []*textRow {
 		}
 		add()
 	}
+	// With no commit selected, the files are those of the tip of the
+	// history, and nothing is compared.
+	if len(a.rev.commits) == 0 && a.rev.title(a.mr) == "" {
+		add(seg("No commit is selected.", colModified))
+		add()
+		for _, line := range wrap(fmt.Sprintf("The tree shows the files as they are at commit %s, the top of the history, "+
+			"with no changes marked. Select a commit above to review what it changed, or several with shift.",
+			a.rev.to.String()[:12]), cols) {
+			add(seg(line, colFg))
+		}
+		return rows
+	}
 	const date = "2006-01-02 15:04:05 -0700"
 	for i, hash := range a.rev.commits {
 		d, err := a.repo.Detail(hash)
@@ -438,9 +451,19 @@ func (a *App) infoRows(cols int) []*textRow {
 		}
 		field("Author:", fmt.Sprintf("%s <%s>", d.Author.Name, d.Author.Email))
 		field("Date:", d.Author.When.Format(date))
-		if c, a := d.Committer, d.Author; c.Name != a.Name || c.Email != a.Email || !c.When.Equal(a.When) {
-			field("Committer:", fmt.Sprintf("%s <%s>", d.Committer.Name, d.Committer.Email))
-			field("Committed:", d.Committer.When.Format(date))
+		field("Committer:", fmt.Sprintf("%s <%s>", d.Committer.Name, d.Committer.Email))
+		field("Committed:", d.Committer.When.Format(date))
+		// The branches and tags that point at the commit.
+		if row, ok := a.history.rowOf[hash]; ok {
+			var refs []string
+			for _, ref := range a.history.hist.Commits[row].Refs {
+				if ref.Kind != repo.RefForge {
+					refs = append(refs, ref.Name)
+				}
+			}
+			if len(refs) > 0 {
+				field("Refs:", strings.Join(refs, ", "))
+			}
 		}
 		add()
 		for _, line := range diff.Lines(strings.TrimRight(d.Message, "\n")) {

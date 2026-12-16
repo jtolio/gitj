@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=gitj
+Comment=Review Git commits and merge requests
+Exec=gitj %f
+Icon=gitj
+Terminal=false
+Categories=Development;RevisionControl;
+StartupWMClass=gitj
