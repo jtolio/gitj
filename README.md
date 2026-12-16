@@ -1,0 +1,240 @@
+# gitj
+
+gitj is a desktop code review tool for Git repositories. It shows three panels
+at once:
+
+- the commit history as a graph, where you select the commits to review
+- the repository tree, with the files that those commits changed marked
+- the selected file, with its changes
+
+It can also open a GitLab merge request, show its comment threads beside the
+code, and write comments back.
+
+gitj is written in Go with [Gio](https://gioui.org) for the interface and
+[go-git](https://github.com/go-git/go-git) for reading repositories.
+
+## Build
+
+gitj needs Go 1.26 or newer and a C compiler, because Gio links the system's
+windowing and graphics libraries. On Debian or Ubuntu these packages provide
+the headers:
+
+```
+apt install gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev \
+    libegl1-mesa-dev libvulkan-dev
+```
+
+Then:
+
+```
+go build -o gitj .
+```
+
+The result is one binary. At run time it needs libc, EGL, and the Wayland or
+X11 client libraries. It runs on Wayland and on X11. Windows and macOS builds
+have not been tried.
+
+To build without the GitLab backend:
+
+```
+go build -tags gitlab_disabled -o gitj .
+```
+
+## Use
+
+```
+gitj [flags] [repository path] [revision or merge request]
+```
+
+Flags come before the other arguments.
+
+| Command | Shows |
+|---|---|
+| `gitj` | the repository in the current directory, from HEAD |
+| `gitj path/to/repo` | another repository |
+| `gitj HEAD~10` | the history from that commit, with the commit selected |
+| `gitj -all` | every branch and tag, not only HEAD and the mainline |
+| `gitj -n 5000` | 5000 commits instead of 1000 |
+| `gitj -mr 123` | merge request 123 of the `origin` remote |
+
+An argument that names a directory is the repository. Any other argument is a
+revision, or a merge request if it is a URL, starts with `!`, or is a number
+that is not a commit.
+
+`gitj -h` lists every mouse action and key. So does the `?` key inside gitj.
+
+## The history panel
+
+The history is a graph of commits. The mainline, which is the first-parent
+chain of `main`, `master` or the starting commit, is the thick line on the
+left.
+
+Merged branches are detached from the commits they forked from. A merged
+branch keeps only the link to the merge commit that brought it in, so it hangs
+off that merge as a short stub, at any depth of nesting. Branches that are not
+merged keep the line to their fork point.
+
+- Click a commit to select it. Click it again to clear the selection.
+- Shift-click another commit to select every commit between the two, when a
+  chain of parent links connects them.
+- The header shows the hash of the selected commit, or the range that a longer
+  selection is compared over. The text can be selected, and "copy" copies it.
+- "Branches | Merges only" hides the commits of merged branches, so that each
+  merge is one row. The arrow on a merge row opens that one branch.
+
+The selection defines a diff: from the first parent of the oldest selected
+commit to the newest selected commit. Selecting a merge commit on the mainline
+therefore reviews everything its branch brought in.
+
+## The tree panel
+
+The tree lists the files at the newest selected commit. "All | Changed"
+switches between every file and the files that the selection changed. Changed
+files carry a letter: `M` modified, `A` added, `D` deleted, `R` renamed.
+
+The first entry, "Commit message", shows the hash, parents, author, dates and
+message of every selected commit.
+
+## The file panel
+
+A changed file is shown as a diff, side by side or combined.
+
+- Added and removed lines have a green or red background.
+- A line that was edited is shown once on each side, with the changed words
+  marked.
+- Lines that moved, within the file or to another changed file, have a blue
+  background and an arrow beside the line number. The arrow points to the other
+  end of the move. Hover it to see where that is, and click it to go there.
+- Unchanged lines away from a change are folded. Click a fold to open it, or
+  use "All lines | Changes" to open them all.
+- The strip beside the scrollbar shows where the changes are in the file. Click
+  or drag in it to scroll.
+- Drag over code to select it, and ctrl-C to copy. In the side-by-side view a
+  selection stays on the side where it started.
+- Right-click for a menu to copy, to select all, or to copy the file path.
+
+Files are colored by language where [chroma](https://github.com/alecthomas/chroma)
+knows it.
+
+## Merge requests
+
+With a merge request, gitj loads it from GitLab, fetches its commits with
+`git fetch`, and starts the history at its head.
+
+### Access token
+
+gitj needs a GitLab personal access token with the `api` scope. It reads the
+token from the `GITLAB_TOKEN` environment variable, or from a `.gitj.conf` file
+in your home directory, in the repository, or in the current directory:
+
+```
+[gitlab "gitlab.example.com"]
+    token = glpat-...
+```
+
+A `url` setting in the same section replaces `https://gitlab.example.com` as
+the address of the API.
+
+Keep the file out of version control. This repository's `.gitignore` lists it.
+
+### What it shows
+
+- Above the commits, the merge request has a row, and each earlier version of
+  it has a row below that. GitLab records a version on every push. Selecting
+  the merge request reviews its current version as a whole. Selecting an
+  earlier version reviews that one.
+- Shift-click a second version to compare the two. "With rebase | Without
+  rebase" chooses whether the comparison includes what a rebase between them
+  brought in. Without the rebase, the older version is shown as it would be on
+  the base of the newer one, and files that differ only because of the rebase
+  are left out.
+- In the graph, labels mark the head of each version and the base of the merge
+  request. Commits outside the merge request are dimmed.
+- The first tree entry shows the title, state, author, branches, approvals and
+  description, and the comments that are on no line.
+- Comment threads appear in a box under the line they are on. A resolved
+  thread is one row until "show" opens it.
+
+A thread shows in whatever diff is on screen, not only in the one it was
+written on. If the diff was written on another version or on a single commit,
+gitj finds where the line is now. Such a thread says where it was written,
+says when the line has changed since, and has a "go there" link.
+
+Tree rows count the comments on them:
+
+| Mark | Counts |
+|---|---|
+| `●3` | 3 threads that wait to be resolved |
+| `○2` | 2 of your comments that are not published yet |
+| `✓4` | 4 resolved threads |
+| `•1` | 1 comment that cannot be resolved, such as a general note |
+
+### Writing comments
+
+- Double-click a line, right-click it, or press `m` to comment on it. Select
+  several lines first to comment on all of them.
+- "Add to review" saves the comment as a draft that only you can see. "Post
+  now" publishes it at once.
+- "Submit review" in the header publishes all drafts, after asking.
+- A thread has links to reply, to resolve or reopen it, and to edit or delete
+  your own comments.
+- The first tree entry has a link to approve the merge request.
+- "Refresh", or the `r` key, reloads the merge request.
+
+New comments go on the current version of the merge request, or on one of its
+commits when that commit alone is selected. That is what GitLab accepts.
+
+## Code layout
+
+| Path | Holds |
+|---|---|
+| `main.go` | flags, startup, the review of a selection, keys |
+| `history.go`, `tree.go`, `fileview.go` | the three panels |
+| `threads.go`, `placement.go`, `review.go` | comment threads and merge requests |
+| `rebase.go` | comparing versions without the rebase |
+| `selection.go`, `menu.go`, `highlight.go`, `theme.go` | selection, the context menu, syntax colors, shared drawing |
+| `internal/repo` | reading history, trees and files with go-git |
+| `internal/graph` | the layout of the commit graph |
+| `internal/diff` | line and word diffs, moved lines, three-way merge |
+| `internal/forge` | what a forge backend provides, and the config file |
+| `internal/forge/gitlab` | the GitLab backend |
+| `mockups` | the comparison of Gio, egui and GPUI that led to Gio |
+
+A forge backend implements the `Forge` interface in `internal/forge` and
+registers itself. To add one, write a package like `internal/forge/gitlab` and
+import it from a file like `forge_gitlab.go`.
+
+## Tests
+
+```
+go test ./...
+```
+
+The tests of `internal/repo` and of `rebase.go` create repositories with the
+`git` command.
+
+The GitLab backend has a test against a real merge request. It runs when these
+are set:
+
+```
+GITLAB_TOKEN=...
+GITJ_LIVE_MR=https://gitlab.example.com/group/project/-/merge_requests/123
+GITJ_LIVE_REMOTE=git@gitlab.example.com:group/project.git
+```
+
+It writes drafts only, which nobody else can see, and deletes them. With
+`GITJ_LIVE_PUBLISH=1` it also publishes comments, replies to them, resolves
+them and deletes them. Other people can see those while the test runs.
+
+`testdata/demo-repo.sh` creates a small repository with merged branches, edits
+and moved code. `testdata/shot.sh` and `testdata/shot-wayland.sh` run gitj
+under a virtual X11 or Wayland display and save a screenshot.
+
+## Limits
+
+- Comment text is shown as plain text. Markdown is not rendered.
+- GitLab is the only forge backend.
+- A file whose diff GitLab reports as too large cannot take comments.
+- A file larger than 4 MB, or a binary file, is not shown.
+- Uncommitted changes in the working tree are not shown.
