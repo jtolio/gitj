@@ -526,12 +526,6 @@ func (a *App) submitReview() {
 	)
 }
 
-func (a *App) refreshMR() {
-	if a.forge != nil {
-		a.forgeDo("Refreshing", func(context.Context) error { return nil })
-	}
-}
-
 // layoutComposer draws the comment box below the file.
 func (a *App) layoutComposer(gtx C) D {
 	c := a.compose

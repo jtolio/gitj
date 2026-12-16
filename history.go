@@ -30,8 +30,8 @@ import (
 const (
 	laneSpacing unit.Dp = 14
 	maxLanes            = 16 // lanes beyond this are clipped
-	authorWidth unit.Dp = 150
-	dateWidth   unit.Dp = 90
+	authorWidth unit.Dp = 290
+	dateWidth   unit.Dp = 150
 )
 
 type historyPanel struct {
@@ -503,19 +503,18 @@ func (a *App) layoutHistory(gtx C) D {
 					// The actions on the merge request stand with the other
 					// button, apart from the switches at the right.
 					layout.Rigid(func(gtx C) D {
-						if a.mr == nil {
-							return D{}
-						}
-						children := []layout.FlexChild{a.headerButton(&h.refresh, "Refresh", false, a.refreshMR)}
-						// The approval button is filled once the user has
-						// approved, and then takes the approval back.
-						approve := "Approve"
-						if a.mr.Approved {
-							approve = "Approved ✓"
-						}
-						children = append(children, a.headerButton(&h.approve, approve, a.mr.Approved, a.toggleApproval))
-						if n := a.mr.Drafts(); n > 0 {
-							children = append(children, a.headerButton(&h.submit, fmt.Sprintf("Submit review (%d)", n), true, a.submitReview))
+						children := []layout.FlexChild{a.headerButton(&h.refresh, "Refresh", false, a.refresh)}
+						if a.mr != nil {
+							// The approval button is filled once the user
+							// has approved, and then takes the approval back.
+							approve := "Approve"
+							if a.mr.Approved {
+								approve = "Approved ✓"
+							}
+							children = append(children, a.headerButton(&h.approve, approve, a.mr.Approved, a.toggleApproval))
+							if n := a.mr.Drafts(); n > 0 {
+								children = append(children, a.headerButton(&h.submit, fmt.Sprintf("Submit review (%d)", n), true, a.submitReview))
+							}
 						}
 						// What the forge is being asked to do shows beside
 						// the buttons until it is done.
@@ -696,8 +695,13 @@ func (a *App) commitRow(gtx C, k int) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 				}
 				return a.historyColumns(gtx, graphWidth, description,
-					a.label(c.Author, colFg).Layout,
-					a.label(c.When.Format("2006-01-02"), colDim).Layout)
+					func(gtx C) D {
+						// The name, then the address in a dimmer color.
+						return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
+							layout.Rigid(a.label(c.Author, colFg).Layout),
+							layout.Flexed(1, a.label(" <"+c.Email+">", colDim).Layout))
+					},
+					a.label(c.When.Local().Format("2006-01-02 15:04:05"), colDim).Layout)
 			},
 		)
 	})
@@ -736,7 +740,7 @@ func (a *App) versionRow(gtx C, v int) D {
 				var children []layout.FlexChild
 				date := ""
 				if when := mr.Versions[v].Created; !when.IsZero() {
-					date = when.Local().Format("2006-01-02")
+					date = when.Local().Format("2006-01-02 15:04:05")
 				}
 				if current {
 					if len(mr.Versions) > 1 {

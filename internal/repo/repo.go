@@ -59,6 +59,7 @@ type Commit struct {
 	FirstParent Hash
 	Subject     string
 	Author      string
+	Email       string // of the author
 	When        time.Time
 	Refs        []Ref
 }
@@ -87,6 +88,14 @@ type Repo struct {
 // Path returns the path that the repository was opened with.
 func (r *Repo) Path() string {
 	return r.path
+}
+
+// Refresh makes commits visible that were added to the repository on disk
+// since it was opened, for example by a fetch or a commit.
+func (r *Repo) Refresh() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.st.Reindex()
 }
 
 // Remote is a configured remote and its first URL.
@@ -400,6 +409,7 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 			Hash:    c.Hash,
 			Subject: subject(c.Message),
 			Author:  c.Author.Name,
+			Email:   c.Author.Email,
 			When:    c.Author.When,
 			Refs:    refs[c.Hash],
 		}

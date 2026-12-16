@@ -62,6 +62,9 @@ type App struct {
 	confirmDelete *forge.Note
 	// jumpThread is a thread to scroll to once its review has loaded.
 	jumpThread *forge.Thread
+	// reload asks for the history to be read again once the merge request
+	// has been loaded, as a refresh does.
+	reload bool
 	// excludeRebase leaves out of a comparison of two versions what a
 	// rebase between them brought in.
 	excludeRebase bool
@@ -433,8 +436,8 @@ func (a *App) key(name key.Name, shift bool) {
 		a.focus = (a.focus + step) % panelCount
 	case "V":
 		a.file.setSplit(!a.file.split)
-	case "R":
-		a.refreshMR()
+	case "R", key.NameF5:
+		a.refresh()
 	case "M":
 		// Comment on the line where the selection ends.
 		_, at := a.file.sel.bounds()
@@ -553,7 +556,7 @@ Keys:
   c                       switch between all files and changed files
   b                       show or hide the commits of merged branches
   m                       comment on the line where the selection ends (merge request)
-  r                       reload the merge request and its comments
+  r, F5                   reload the commits from disk, and the merge request and its comments
   Escape                  clear the commit selection
   ?                       show this list, any key or click closes it
 `

@@ -83,6 +83,10 @@ merged keep the line to their fork point.
 - "Branches | Merges only" hides the commits of merged branches, so that each
   merge is one row. The arrow on a merge row opens that one branch.
 
+Each row shows the author with their address, and the date and time the commit
+was written. "Refresh", or the `r` or F5 key, reads the commits and refs from
+disk again, for example after a commit or a fetch in another terminal.
+
 The selection defines a diff: from the first parent of the oldest selected
 commit to the newest selected commit. Selecting a merge commit on the mainline
 therefore reviews everything its branch brought in.
@@ -188,7 +192,8 @@ Tree rows count the comments on them:
   your own comments.
 - "Approve" in the header approves the merge request, after asking. Once you
   have approved, the button reads "Approved ✓" and takes the approval back.
-- "Refresh", or the `r` key, reloads the merge request.
+- "Refresh", or the `r` or F5 key, reloads the merge request, along with the
+  commits and refs on disk.
 
 New comments go on the current version of the merge request, or on one of its
 commits when that commit alone is selected. That is what GitLab accepts.

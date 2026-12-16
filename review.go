@@ -201,17 +201,54 @@ func (a *App) forgeDo(label string, action func(ctx context.Context) error) {
 // setMR shows a reloaded merge request. New commits reload the history.
 func (a *App) setMR(mr *forge.Review) {
 	moved := a.mr.Head != mr.Head
+	// A selection of the current version follows the merge request to
+	// its new current version.
+	current := a.history.version == len(a.mr.Versions)-1
 	a.mr, a.err = mr, nil
-	if moved {
+	if moved || a.reload {
+		a.reload = false
 		a.revision = mr.Head
-		if err := a.loadHistory(); err != nil {
-			a.err = err
-			return
+		if current {
+			a.history.version, a.history.compare = len(mr.Versions)-1, -1
 		}
-		a.selectVersion(len(mr.Versions)-1, false)
+		a.reloadHistory()
 		return
 	}
 	a.showThreads()
+}
+
+// refresh reloads what gitj shows: the commits and refs from the
+// repository on disk, and the merge request from the forge.
+func (a *App) refresh() {
+	a.repo.Refresh()
+	if a.forge != nil {
+		a.reload = true
+		a.forgeDo("Refreshing", func(context.Context) error { return nil })
+		return
+	}
+	a.reloadHistory()
+}
+
+// reloadHistory reads the history again and reviews the same selection,
+// as far as its commits are still there.
+func (a *App) reloadHistory() {
+	h := &a.history
+	version, compare := h.version, h.compare
+	if err := a.loadHistory(); err != nil {
+		a.err = err
+		return
+	}
+	if a.mr != nil && version >= 0 {
+		if n := len(a.mr.Versions); version >= n || compare >= n {
+			version, compare = n-1, -1
+		}
+		if compare >= 0 {
+			h.version = compare
+		}
+		a.selectVersion(version, compare >= 0)
+		return
+	}
+	a.startReview()
 }
 
 // showThreads redraws the tree and the open file after the threads of the
