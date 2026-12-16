@@ -78,7 +78,12 @@ func newTheme() (*material.Theme, font.Font) {
 	mono := font.Font{Typeface: "JetBrains Mono NL"}
 	fonts := append(gofont.Collection(), font.FontFace{Font: mono, Face: face})
 	th := material.NewTheme()
-	th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(fonts))
+	th.Shaper = text.NewShaper(text.WithCollection(fonts))
+	// The shaper looks for a missing character only in the families a font
+	// names, so both fonts name the emoji font of the system as their last
+	// resort. Comments from review bots are full of emoji.
+	th.Face = "Go, " + mono.Typeface + ", emoji"
+	mono.Typeface += ", emoji"
 	th.TextSize = 13
 	th.Palette = material.Palette{Bg: colBg, Fg: colFg, ContrastBg: colSelected, ContrastFg: rgb(0xffffff)}
 	return th, mono
