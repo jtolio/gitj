@@ -437,6 +437,8 @@ func (a *App) key(name key.Name, shift bool) {
 		if target, title, ok := a.commentTarget(at.vi, a.file.sel.side); ok && a.file.sel.placed {
 			a.commentOn(target, title)
 		}
+	case "W":
+		a.file.setWrap(!a.file.wrap)
 	case "F":
 		a.file.setShowAll(!a.file.showAll)
 	case "C":
@@ -537,6 +539,7 @@ Keys:
   ], [                    next or previous changed file
   v                       switch between side-by-side and combined
   f                       show all lines of the file, or fold the unchanged ones
+  w                       wrap long lines, or scroll them sideways
   c                       switch between all files and changed files
   b                       show or hide the commits of merged branches
   m                       comment on the line where the selection ends (merge request)

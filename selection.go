@@ -83,13 +83,19 @@ func (f *filePanel) locate(pos f32.Point, cell cellMetrics, side int) (int, text
 			x -= half + 1
 		}
 	}
-	col := int(math.Round(float64((x - f.codeX(cols, cell.advance) + float32(f.scrollX)) / cell.advance)))
+	scroll := float32(f.scrollX)
+	if f.wrap {
+		scroll = 0 // each row starts at its own part of the line
+	}
+	col := int(math.Round(float64((x - f.codeX(cols, cell.advance) + scroll) / cell.advance)))
 	return side, textPos{vi, max(col, 0)}
 }
 
-// rowText returns the line that a list row shows on a side, and false
-// for a row without a line there.
+// rowText returns the text that a list row shows on a side, and false
+// for a row without a line there. With wrapping that is the part of the
+// line on this row.
 func (f *filePanel) rowText(v vrow, side int) (string, bool) {
+	var text string
 	switch {
 	case v.text != nil:
 		// Text rows span both sides, so they belong to a selection only
@@ -98,15 +104,22 @@ func (f *filePanel) rowText(v vrow, side int) (string, bool) {
 	case v.fold > 0:
 		return "", false
 	case side == sideOld && v.old >= 0:
-		return f.old[f.rows[v.old].Old], true
+		text = f.old[f.rows[v.old].Old]
 	case side == sideNew && v.new >= 0:
-		return f.new[f.rows[v.new].New], true
+		text = f.new[f.rows[v.new].New]
 	case side >= 0:
 		return "", false
 	case v.new >= 0:
-		return f.new[f.rows[v.new].New], true
+		text = f.new[f.rows[v.new].New]
+	default:
+		text = f.old[f.rows[v.old].Old]
 	}
-	return f.old[f.rows[v.old].Old], true
+	if f.wrap && f.wrapCols > 0 && (v.part > 0 || v.more) {
+		runes := []rune(text)
+		from := min(v.part*f.wrapCols, len(runes))
+		text = string(runes[from:min(from+f.wrapCols, len(runes))])
+	}
+	return text, true
 }
 
 // selectedCols returns the range of columns of a list row that is
@@ -145,6 +158,11 @@ func (f *filePanel) selectedText() string {
 		runes := []rune(text)
 		from, to, _ := f.selectedCols(vi, f.sel.side)
 		from, to = min(from, len(runes)), min(to, len(runes))
+		// A row that continues a wrapped line continues its text.
+		if v := f.vrows[vi]; v.part > 0 && vi > a.vi && len(lines) > 0 {
+			lines[len(lines)-1] += string(runes[from:to])
+			continue
+		}
 		lines = append(lines, string(runes[from:to]))
 	}
 	return strings.Join(lines, "\n")

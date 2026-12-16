@@ -86,3 +86,36 @@ func TestLocate(t *testing.T) {
 		}
 	}
 }
+
+// With wrapping, a line longer than a column takes several list rows, and
+// a selection across them copies the line without breaks.
+func TestWrappedSelection(t *testing.T) {
+	long := "0123456789abcdefghijABCDEFGHIJ0123456789klmno" // 45 characters
+	f := &filePanel{
+		old:      []string{long, "short"},
+		new:      []string{long, "short"},
+		rows:     []diff.Row{{Old: 0, New: 0}, {Old: 1, New: 1}},
+		expanded: map[int]bool{},
+		digits:   3,
+		wrap:     true,
+		// At 10 pixels a character, 240 pixels less 40 of line numbers
+		// and a spare character leave 19 columns, which rounds up to
+		// the minimum of 20.
+		rowWidth: 240,
+		advance:  10,
+	}
+	f.rebuild()
+	if f.wrapCols != 20 || len(f.vrows) != 4 {
+		t.Fatalf("wrapCols = %d, rows = %d, want 20 and 4", f.wrapCols, len(f.vrows))
+	}
+	parts := []string{"0123456789abcdefghij", "ABCDEFGHIJ0123456789", "klmno", "short"}
+	for vi, want := range parts {
+		if got, _ := f.rowText(f.vrows[vi], -1); got != want {
+			t.Errorf("row %d shows %q, want %q", vi, got, want)
+		}
+	}
+	f.sel = selection{side: -1, anchor: textPos{0, 15}, head: textPos{3, 2}}
+	if got, want := f.selectedText(), "fghijABCDEFGHIJ0123456789klmno\nsh"; got != want {
+		t.Errorf("selectedText = %q, want %q", got, want)
+	}
+}

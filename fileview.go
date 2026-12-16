@@ -65,13 +65,18 @@ type filePanel struct {
 	chips [2]map[int]*moveChip
 	moves bool
 
-	split    bool         // side by side instead of combined
-	showAll  bool         // unchanged lines are not folded
+	split   bool // side by side instead of combined
+	showAll bool // unchanged lines are not folded
+	// wrap continues a line that is too long for its column on the rows
+	// below it. wrapCols is the number of characters that fit a column.
+	wrap     bool
+	wrapCols int
 	expanded map[int]bool // folds the user opened, by first hidden row
 	vrows    []vrow
 
 	toggle     [2]widget.Clickable
 	foldToggle [2]widget.Clickable
+	wrapToggle [2]widget.Clickable
 	// minimap lists the runs of changed list rows, for the overview strip
 	// beside the scrollbar. mapTag receives the strip's pointer events.
 	minimap []mapRun
@@ -102,6 +107,10 @@ type vrow struct {
 	old, new int      // indices into rows, -1 for none
 	fold     int      // number of hidden rows starting at row old, or 0
 	text     *textRow // set for a row of text between the code rows
+	// With wrapping, a long line takes several rows. part is the number
+	// of this row among them, and more says that further rows follow.
+	part int
+	more bool
 }
 
 type moveChip struct {
@@ -125,8 +134,8 @@ func (a *App) openFile(name string) {
 		f.list.Position = layout.Position{}
 		f.scrollX = 0
 	}
-	*f = filePanel{path: name, title: name, split: f.split, showAll: f.showAll,
-		toggle: f.toggle, foldToggle: f.foldToggle, list: f.list, scrollX: f.scrollX,
+	*f = filePanel{path: name, title: name, split: f.split, showAll: f.showAll, wrap: f.wrap,
+		toggle: f.toggle, foldToggle: f.foldToggle, wrapToggle: f.wrapToggle, list: f.list, scrollX: f.scrollX,
 		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.placedRows,
 		expanded: map[int]bool{}}
 	if name == "" || a.rev == nil {
@@ -327,6 +336,9 @@ func (f *filePanel) rebuild() {
 		}
 		i = j
 	}
+	if f.wrap {
+		f.wrapRows()
+	}
 	// Threads follow the row of the line they are on.
 	if len(f.threads) > 0 {
 		code := f.vrows
@@ -392,6 +404,43 @@ func (f *filePanel) top() (row, side int) {
 
 func (f *filePanel) scrollTo(vi int) {
 	f.list.ScrollTo(max(vi, 0))
+}
+
+// setWrap wraps long lines, or leaves them to be scrolled sideways.
+func (f *filePanel) setWrap(wrap bool) {
+	row, side := f.top()
+	f.wrap, f.scrollX = wrap, 0
+	f.rebuild()
+	f.scrollTo(f.find(row, side))
+}
+
+// wrapRows gives every code row as many list rows as its longest side
+// needs at the width of a column.
+func (f *filePanel) wrapRows() {
+	// The columns that fit: the width of one side less its line numbers.
+	width, numbers := f.rowWidth, f.cols()
+	if f.split && !f.plain {
+		width /= 2
+	}
+	f.wrapCols = 80
+	if f.advance > 0 && f.rowWidth > 0 {
+		f.wrapCols = max(int((float32(width)-f.codeX(numbers, f.advance))/f.advance)-1, 20)
+	}
+	code := f.vrows
+	f.vrows = nil
+	for _, v := range code {
+		longest := 0
+		for side := range 2 {
+			if text, ok := f.rowText(v, side); ok && v.fold == 0 {
+				longest = max(longest, utf8.RuneCountInString(text))
+			}
+		}
+		parts := max((longest+f.wrapCols-1)/f.wrapCols, 1)
+		for part := range parts {
+			v.part, v.more = part, part < parts-1
+			f.vrows = append(f.vrows, v)
+		}
+	}
 }
 
 func (f *filePanel) setSplit(split bool) {
@@ -527,7 +576,9 @@ func (f *filePanel) key(name key.Name, cell cellMetrics) {
 	case key.NameLeftArrow, "H":
 		f.scrollX = max(f.scrollX-int(8*cell.advance), 0)
 	case key.NameRightArrow, "L":
-		f.scrollX += int(8 * cell.advance)
+		if !f.wrap {
+			f.scrollX += int(8 * cell.advance)
+		}
 	case key.NameHome:
 		f.scrollTo(0)
 	case key.NameEnd:
@@ -615,7 +666,7 @@ func (a *App) layoutFile(gtx C) D {
 func (a *App) layoutFilePanel(gtx C) D {
 	f := &a.file
 	// Text rows are wrapped to the width of the panel.
-	if f.rowWidth != f.builtWidth && (f.info || len(f.threads) > 0) {
+	if f.rowWidth != f.builtWidth && (f.info || f.wrap || len(f.threads) > 0) {
 		f.advance = a.cell.advance
 		a.redrawThreads()
 	}
@@ -644,6 +695,19 @@ func (a *App) layoutFilePanel(gtx C) D {
 					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
 						return a.toggle(gtx, &f.foldToggle, [2]string{"All lines", "Changes"}, active,
 							func(i int) { f.setShowAll(i == 0) })
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
+					if f.info {
+						return D{}
+					}
+					active := 0
+					if f.wrap {
+						active = 1
+					}
+					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
+						return a.toggle(gtx, &f.wrapToggle, [2]string{"Scroll", "Wrap"}, active,
+							func(i int) { f.setWrap(i == 1) })
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
@@ -694,7 +758,9 @@ func (a *App) layoutFileBody(gtx C) D {
 					}
 					if e, ok := ev.(pointer.Event); ok {
 						if e.Kind == pointer.Scroll {
-							f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
+							if !f.wrap {
+								f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
+							}
 						} else {
 							a.selectionEvent(gtx, e)
 						}
@@ -824,15 +890,18 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 		fillRect(gtx, image.Rect(0, 0, gtx.Dp(3), h), colAccent)
 	}
 	x := float32(f.pad)
+	v := f.vrows[vi]
 	for _, n := range s.nums[:s.cols] {
-		if n > 0 {
+		if n > 0 && v.part == 0 {
 			str := strconv.Itoa(n)
 			a.drawText(gtx, x+float32(f.digits-len(str))*adv, str, colGutter)
 		}
 		x += float32(f.digits+1) * adv
 	}
 	if s.cols > 1 {
-		a.drawText(gtx, x, s.sign, colGutter)
+		if v.part == 0 {
+			a.drawText(gtx, x, s.sign, colGutter)
+		}
 		x += 2 * adv
 	}
 
@@ -853,18 +922,32 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 		return float32(offset) * adv
 	}
 	codeX := int(x)
-	visible := float32(width - codeX + f.scrollX)
+	// The row shows the line from the column first on. Without wrapping
+	// that is the horizontal scroll position. With wrapping it is where
+	// this row's part of the line starts, and the part ends after
+	// wrapCols characters.
+	first, right := float32(f.scrollX), width
+	length := utf8.RuneCountInString(text)
+	end := length + 1 // one cell past the end stands for the line break
+	if f.wrap {
+		first = float32(v.part*f.wrapCols) * adv
+		right = min(width, codeX+int(float32(f.wrapCols)*adv))
+		end = min(length-v.part*f.wrapCols, f.wrapCols)
+		if !v.more {
+			end++
+		}
+	}
+	visible := float32(right-codeX) + first
 	func() {
-		defer clip.Rect{Min: image.Pt(codeX, 0), Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
-		defer op.Offset(image.Pt(codeX-f.scrollX, 0)).Push(gtx.Ops).Pop()
+		defer clip.Rect{Min: image.Pt(codeX, 0), Max: image.Pt(right, h)}.Push(gtx.Ops).Pop()
+		defer op.Offset(image.Pt(codeX-int(first), 0)).Push(gtx.Ops).Pop()
 		for _, m := range s.marks {
 			fillRect(gtx, image.Rect(int(col(m.Start)), 0, int(col(m.End)), h), s.markBg)
 		}
 		if from, to, ok := f.selectedCols(vi, s.side); ok {
-			// One cell past the end of the line stands for its line break.
-			end := utf8.RuneCountInString(text) + 1
+			// The selection counts columns from the start of the row.
 			if from, to = min(from, end), min(to, end); to > from {
-				fillRect(gtx, image.Rect(int(float32(from)*adv), 0, int(float32(to)*adv), h), colTextSelected)
+				fillRect(gtx, image.Rect(int(first+float32(from)*adv), 0, int(first+float32(to)*adv), h), colTextSelected)
 			}
 		}
 		if s.hl == nil {
@@ -879,7 +962,7 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 		}
 	}()
 
-	if s.chip != nil {
+	if s.chip != nil && v.part == 0 {
 		// A moved line has an arrow left of its line number. A click on
 		// it goes to the other end of the move, and the pointer over it
 		// shows where that is.

@@ -164,7 +164,8 @@ func (a *App) fileThreads(change int) map[[2]int][]placed {
 // rowThreads returns the threads attached to the lines that a list row
 // shows.
 func (f *filePanel) rowThreads(v vrow) []placed {
-	if len(f.threads) == 0 || v.fold > 0 || v.text != nil {
+	// A wrapped line carries its threads below its last row.
+	if len(f.threads) == 0 || v.fold > 0 || v.text != nil || v.more {
 		return nil
 	}
 	var out []placed

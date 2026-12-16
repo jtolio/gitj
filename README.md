@@ -108,6 +108,9 @@ A changed file is shown as a diff, side by side or combined.
   end of the move. Hover it to see where that is, and click it to go there.
 - Unchanged lines away from a change are folded. Click a fold to open it, or
   use "All lines | Changes" to open them all.
+- A line too long for its column is scrolled sideways with shift and the wheel
+  or the arrow keys. "Scroll | Wrap", or the `w` key, continues long lines on
+  the rows below them instead.
 - The strip beside the scrollbar shows where the changes are in the file. Click
   or drag in it to scroll.
 - Drag over code to select it, and ctrl-C to copy. In the side-by-side view a
