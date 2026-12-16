@@ -18,7 +18,6 @@ import (
 	"gioui.org/widget/material"
 
 	"gitj/internal/forge"
-	"gitj/internal/repo"
 )
 
 type node struct {
@@ -28,7 +27,11 @@ type node struct {
 	parent     *node
 	children   []*node
 	status     byte // A, D, R or M for a changed file, otherwise 0
-	threads    int  // comment threads on the file in the shown diff
+	// comments counts the comments on a file in the shown diff, on the
+	// merge request for its entry, or below a directory. unresolved says
+	// that one of them is in a thread that is still open.
+	comments   int
+	unresolved bool
 	changed    bool // a changed file, or a directory that contains one
 	open       bool
 	click      widget.Clickable
@@ -53,9 +56,27 @@ type treePanel struct {
 // build creates the tree for a review: every file at the reviewed commit,
 // plus the files that the changes deleted.
 func (t *treePanel) build(rev *review, mr *forge.Review) {
-	threads := map[string]int{} // comment threads by file
+	// count adds the comments of a thread to the node with a path.
+	type tally struct {
+		comments   int
+		unresolved bool
+	}
+	tallies := map[string]*tally{}
+	count := func(path string, th *forge.Thread) {
+		t := tallies[path]
+		if t == nil {
+			t = &tally{}
+			tallies[path] = t
+		}
+		for _, n := range th.Notes {
+			if !n.System {
+				t.comments++
+				t.unresolved = t.unresolved || th.Resolvable && !th.Resolved || n.Draft
+			}
+		}
+	}
 	for _, th := range rev.threads(mr) {
-		threads[th.Anchor.NewPath]++
+		count(th.Anchor.NewPath, th)
 	}
 	dirs := map[string]*node{}
 	root := &node{dir: true, depth: -1}
@@ -77,7 +98,14 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 	add := func(path string, status byte) {
 		parent := dirFor(dirOf(path))
 		n := &node{name: path[strings.LastIndexByte(path, '/')+1:], path: path, depth: parent.depth + 1, parent: parent,
-			status: status, threads: threads[path]}
+			status: status}
+		if t := tallies[path]; t != nil {
+			// The count also shows on the directories above the file.
+			for p := n; p != nil; p = p.parent {
+				p.comments += t.comments
+				p.unresolved = p.unresolved || t.unresolved
+			}
+		}
 		parent.children = append(parent.children, n)
 		if status != 0 {
 			for p := n; p != nil; p = p.parent {
@@ -92,7 +120,20 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 		info = fmt.Sprintf("%d commit messages", n)
 	}
 
-	root.children = append(root.children, &node{name: info, path: infoPath, parent: root})
+	infoNode := &node{name: info, path: infoPath, parent: root}
+	if rev.scope == scopeReview {
+		// The entry of the merge request shows the comments that are on
+		// no line of the shown diff.
+		for _, th := range mr.Threads {
+			if an := th.Anchor; an == nil || an.Commit != "" || an.Head != mr.Head || an.NewPath == "" {
+				count(infoPath, th)
+			}
+		}
+		if t := tallies[infoPath]; t != nil {
+			infoNode.comments, infoNode.unresolved = t.comments, t.unresolved
+		}
+	}
+	root.children = append(root.children, infoNode)
 	for path := range rev.files {
 		var status byte
 		if i, ok := rev.changeIdx[path]; ok {
@@ -329,10 +370,15 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 						layout.Rigid(func(gtx C) D { return arrow(gtx, n.dir, n.open) }),
 						layout.Flexed(1, a.label(n.name, col).Layout),
 						layout.Rigid(func(gtx C) D {
-							if n.threads == 0 {
+							if n.comments == 0 {
 								return D{}
 							}
-							return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("[%d]", n.threads), refColors[repo.RefForge]).Layout)
+							// Comments that still need attention stand out.
+							col := colGutter
+							if n.unresolved {
+								col = colForge
+							}
+							return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("[%d]", n.comments), col).Layout)
 						}),
 						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
 					)
