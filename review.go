@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"gitj/internal/forge"
-	"gitj/internal/repo"
+	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 // forgeTimeout bounds one exchange with the forge.

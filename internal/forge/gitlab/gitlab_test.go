@@ -3,7 +3,7 @@ package gitlab
 import (
 	"testing"
 
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 func TestSplitRemote(t *testing.T) {

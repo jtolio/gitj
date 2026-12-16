@@ -16,8 +16,8 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"gitj/internal/diff"
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 // textRow is a list row of the file panel that holds text other than

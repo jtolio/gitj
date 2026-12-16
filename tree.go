@@ -19,7 +19,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 type node struct {

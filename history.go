@@ -22,9 +22,9 @@ import (
 	"gioui.org/widget/material"
 	"gioui.org/x/component"
 
-	"gitj/internal/forge"
-	"gitj/internal/graph"
-	"gitj/internal/repo"
+	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/graph"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 const (

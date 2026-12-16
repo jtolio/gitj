@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 func init() {

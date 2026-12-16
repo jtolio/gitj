@@ -6,7 +6,7 @@ import (
 
 	"gioui.org/f32"
 
-	"gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/diff"
 )
 
 // selectionPanel shows a three-line file whose middle line was replaced.

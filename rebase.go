@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"gitj/internal/diff"
-	"gitj/internal/repo"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 // withoutRebase prepares the comparison of two versions of a merge

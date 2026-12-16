@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"gitj/internal/diff"
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 func TestWrap(t *testing.T) {

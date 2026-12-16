@@ -3,9 +3,9 @@ package main
 import (
 	"fmt"
 
-	"gitj/internal/diff"
-	"gitj/internal/forge"
-	"gitj/internal/repo"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 // placed is a comment thread at a line of the diff on screen.

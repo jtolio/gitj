@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"gitj/internal/diff"
-	"gitj/internal/repo"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 // Two versions of a branch, the second rebased onto a newer base:

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitj/internal/graph"
+	"github.com/jtolio/gitj/internal/graph"
 )
 
 // script runs shell commands in a new repository and returns its path.

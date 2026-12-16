@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 // TestLive exercises the backend against a real merge request. It writes

@@ -19,8 +19,8 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"gitj/internal/diff"
-	"gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/forge"
 )
 
 const (

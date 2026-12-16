@@ -24,9 +24,9 @@ import (
 	"gioui.org/widget/material"
 	"gioui.org/x/component"
 
-	"gitj/internal/diff"
-	"gitj/internal/forge"
-	"gitj/internal/repo"
+	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 type panelID int

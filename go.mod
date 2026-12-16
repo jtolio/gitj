@@ -1,4 +1,4 @@
-module gitj
+module github.com/jtolio/gitj
 
 go 1.26.0
 
