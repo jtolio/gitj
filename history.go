@@ -517,9 +517,9 @@ func (a *App) layoutHistory(gtx C) D {
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
 					layout.Rigid(func(gtx C) D {
-						// Two versions on different bases can be compared
-						// with or without what the rebase brought in.
-						if !h.rebased() {
+						// Two versions can be compared with or without what
+						// a rebase between them brought in.
+						if h.compare < 0 {
 							return D{}
 						}
 						active := 0
