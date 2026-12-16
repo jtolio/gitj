@@ -414,8 +414,8 @@ func (f *filePanel) setWrap(wrap bool) {
 	f.scrollTo(f.find(row, side))
 }
 
-// wrapRows gives every code row as many list rows as its longest side
-// needs at the width of a column.
+// wrapRows gives every code row as many list rows as its lines need at
+// the width of a column.
 func (f *filePanel) wrapRows() {
 	// The columns that fit: the width of one side less its line numbers.
 	width, numbers := f.rowWidth, f.cols()
@@ -429,13 +429,14 @@ func (f *filePanel) wrapRows() {
 	code := f.vrows
 	f.vrows = nil
 	for _, v := range code {
-		longest := 0
+		// Each side breaks at its own spaces. The row takes as many list
+		// rows as the side that needs more.
+		parts := 1
 		for side := range 2 {
-			if text, ok := f.rowText(v, side); ok && v.fold == 0 {
-				longest = max(longest, utf8.RuneCountInString(text))
+			if text, ok := f.lineText(v, side); ok && v.fold == 0 {
+				parts = max(parts, len(wrapParts(text, f.wrapCols)))
 			}
 		}
-		parts := max((longest+f.wrapCols-1)/f.wrapCols, 1)
 		for part := range parts {
 			v.part, v.more = part, part < parts-1
 			f.vrows = append(f.vrows, v)
@@ -924,18 +925,18 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 	codeX := int(x)
 	// The row shows the line from the column first on. Without wrapping
 	// that is the horizontal scroll position. With wrapping it is where
-	// this row's part of the line starts, and the part ends after
-	// wrapCols characters.
+	// this row's part of the line starts, and nothing past the part is
+	// drawn.
 	first, right := float32(f.scrollX), width
 	length := utf8.RuneCountInString(text)
 	end := length + 1 // one cell past the end stands for the line break
 	if f.wrap {
-		first = float32(v.part*f.wrapCols) * adv
-		right = min(width, codeX+int(float32(f.wrapCols)*adv))
-		end = min(length-v.part*f.wrapCols, f.wrapCols)
-		if !v.more {
+		from, to := f.partOf(text, v.part)
+		first, end = float32(from)*adv, to-from
+		if to == length && !v.more {
 			end++
 		}
+		right = min(width, codeX+int(float32(end)*adv))
 	}
 	visible := float32(right-codeX) + first
 	func() {

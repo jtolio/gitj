@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"gioui.org/f32"
@@ -117,5 +118,35 @@ func TestWrappedSelection(t *testing.T) {
 	f.sel = selection{side: -1, anchor: textPos{0, 15}, head: textPos{3, 2}}
 	if got, want := f.selectedText(), "fghijABCDEFGHIJ0123456789klmno\nsh"; got != want {
 		t.Errorf("selectedText = %q, want %q", got, want)
+	}
+}
+
+func TestWrapParts(t *testing.T) {
+	tests := []struct {
+		text string
+		cols int
+		want []string
+	}{
+		{"short", 10, []string{"short"}},
+		{"", 10, []string{""}},
+		// A row ends after the last space that fits.
+		{"alpha beta gamma delta", 12, []string{"alpha beta ", "gamma delta"}},
+		{"    return compute(first, second)", 20, []string{"    return ", "compute(first, ", "second)"}},
+		// Without a space in the second half of a row, the row is full.
+		{"a verylongwordwithoutanyspaces", 10, []string{"a verylong", "wordwithou", "tanyspaces"}},
+	}
+	for _, tt := range tests {
+		starts := wrapParts(tt.text, tt.cols)
+		var got []string
+		for i, from := range starts {
+			to := len(tt.text)
+			if i+1 < len(starts) {
+				to = starts[i+1]
+			}
+			got = append(got, tt.text[from:to])
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("wrapParts(%q, %d) gives %q, want %q", tt.text, tt.cols, got, tt.want)
+		}
 	}
 }

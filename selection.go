@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gioui.org/f32"
 	"gioui.org/io/key"
@@ -91,11 +92,9 @@ func (f *filePanel) locate(pos f32.Point, cell cellMetrics, side int) (int, text
 	return side, textPos{vi, max(col, 0)}
 }
 
-// rowText returns the text that a list row shows on a side, and false
-// for a row without a line there. With wrapping that is the part of the
-// line on this row.
-func (f *filePanel) rowText(v vrow, side int) (string, bool) {
-	var text string
+// lineText returns the whole line that a list row shows on a side, and
+// false for a row without a line there.
+func (f *filePanel) lineText(v vrow, side int) (string, bool) {
 	switch {
 	case v.text != nil:
 		// Text rows span both sides, so they belong to a selection only
@@ -104,22 +103,62 @@ func (f *filePanel) rowText(v vrow, side int) (string, bool) {
 	case v.fold > 0:
 		return "", false
 	case side == sideOld && v.old >= 0:
-		text = f.old[f.rows[v.old].Old]
+		return f.old[f.rows[v.old].Old], true
 	case side == sideNew && v.new >= 0:
-		text = f.new[f.rows[v.new].New]
+		return f.new[f.rows[v.new].New], true
 	case side >= 0:
 		return "", false
 	case v.new >= 0:
-		text = f.new[f.rows[v.new].New]
-	default:
-		text = f.old[f.rows[v.old].Old]
+		return f.new[f.rows[v.new].New], true
 	}
-	if f.wrap && f.wrapCols > 0 && (v.part > 0 || v.more) {
-		runes := []rune(text)
-		from := min(v.part*f.wrapCols, len(runes))
-		text = string(runes[from:min(from+f.wrapCols, len(runes))])
+	return f.old[f.rows[v.old].Old], true
+}
+
+// rowText returns the text that a list row shows on a side, and false
+// for a row without a line there. With wrapping that is the part of the
+// line on this row.
+func (f *filePanel) rowText(v vrow, side int) (string, bool) {
+	text, ok := f.lineText(v, side)
+	if ok && f.wrap && v.text == nil {
+		from, to := f.partOf(text, v.part)
+		text = string([]rune(text)[from:to])
 	}
-	return text, true
+	return text, ok
+}
+
+// wrapParts returns the offsets, in characters, at which the rows of a
+// line start when it is wrapped to cols characters. A row ends after the
+// last space that fits, or at the full width when its second half holds
+// no space.
+func wrapParts(text string, cols int) []int {
+	runes := []rune(text)
+	starts := []int{0}
+	for at := 0; len(runes)-at > cols; {
+		cut := at + cols
+		for i := cut; i > at+cols/2; i-- {
+			if runes[i-1] == ' ' {
+				cut = i
+				break
+			}
+		}
+		starts = append(starts, cut)
+		at = cut
+	}
+	return starts
+}
+
+// partOf returns the range of characters of a line that row number part
+// of the wrapped line shows. It is empty for a row past the end.
+func (f *filePanel) partOf(text string, part int) (from, to int) {
+	length := utf8.RuneCountInString(text)
+	starts := wrapParts(text, f.wrapCols)
+	switch {
+	case part >= len(starts):
+		return length, length
+	case part == len(starts)-1:
+		return starts[part], length
+	}
+	return starts[part], starts[part+1]
 }
 
 // selectedCols returns the range of columns of a list row that is
