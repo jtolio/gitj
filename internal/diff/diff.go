@@ -8,7 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sergi/go-diff/diffmatchpatch"
+	zdiff "znkr.io/diff"
+	"znkr.io/diff/textdiff"
 )
 
 type Kind uint8
@@ -90,6 +91,7 @@ func Files(files []*File) {
 	}
 	movedTo, movedFrom := findMoves(files, matches)
 	for i, f := range files {
+		joinBlocks(f, matches[i])
 		f.Rows = buildRows(f, matches[i], movedTo[i], movedFrom[i])
 		f.Added, f.Removed = 0, 0
 		for _, r := range f.Rows {
@@ -110,42 +112,66 @@ type match struct {
 	oldTo, newFrom []int
 }
 
+// lineDiff aligns the lines of two versions. Where a change could sit in
+// several equivalent places, such as an added function between two others,
+// the indentation heuristic puts its boundaries where a reader expects.
 func lineDiff(a, b []string) match {
-	ids := map[string]rune{}
-	intern := func(lines []string) []rune {
-		out := make([]rune, len(lines))
-		for i, l := range lines {
-			id, ok := ids[l]
-			if !ok {
-				id = rune(len(ids) + 1)
-				if id >= 0xD800 {
-					id += 0x800 // skip the surrogate range, which strings cannot hold
-				}
-				ids[l] = id
-			}
-			out[i] = id
-		}
-		return out
-	}
 	m := match{make([]int, len(a)), make([]int, len(b))}
-	dmp := diffmatchpatch.New()
-	old, new := 0, 0
-	for _, d := range dmp.DiffMainRunes(intern(a), intern(b), false) {
-		for range utf8.RuneCountInString(d.Text) {
-			switch d.Type {
-			case diffmatchpatch.DiffEqual:
-				m.oldTo[old], m.newFrom[new] = new, old
-				old, new = old+1, new+1
-			case diffmatchpatch.DiffDelete:
-				m.oldTo[old] = -1
-				old++
-			case diffmatchpatch.DiffInsert:
-				m.newFrom[new] = -1
-				new++
-			}
+	for i := range m.oldTo {
+		m.oldTo[i] = -1
+	}
+	for j := range m.newFrom {
+		m.newFrom[j] = -1
+	}
+	for _, e := range textdiff.Edits(joinLines(a), joinLines(b), textdiff.IndentHeuristic()) {
+		if e.Op == zdiff.Match {
+			m.oldTo[e.LineNoX], m.newFrom[e.LineNoY] = e.LineNoY, e.LineNoX
 		}
 	}
 	return m
+}
+
+func joinLines(lines []string) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// maxJoinGap is the longest run of unchanged lines that joinBlocks removes.
+const maxJoinGap = 3
+
+// joinBlocks removes from the alignment the short runs of unchanged lines
+// that separate two changes and hold no letters or digits, such as a lone
+// brace or a blank line. Such lines say little about which change a line
+// belongs to, and keeping them would stop a line above them from being
+// paired with its edited version below them. Lines that still pair with
+// themselves afterwards are shown as unchanged again.
+func joinBlocks(f *File, m match) {
+	for i := 0; i < len(f.Old); i++ {
+		if m.oldTo[i] < 0 {
+			continue
+		}
+		// The run is old lines i up to j, aligned with new lines n up to n+j-i.
+		n := m.oldTo[i]
+		j := i + 1
+		for j < len(f.Old) && m.oldTo[j] == n+j-i {
+			j++
+		}
+		end := n + j - i
+		before := i > 0 && m.oldTo[i-1] < 0 || n > 0 && m.newFrom[n-1] < 0
+		after := j < len(f.Old) && m.oldTo[j] < 0 || end < len(f.New) && m.newFrom[end] < 0
+		weak := j-i <= maxJoinGap
+		for k := i; weak && k < j; k++ {
+			weak = weight(f.Old[k]) == 0
+		}
+		if before && after && weak {
+			for k := i; k < j; k++ {
+				m.oldTo[k], m.newFrom[n+k-i] = -1, -1
+			}
+		}
+		i = j - 1
+	}
 }
 
 // A moved block must hold at least this many letters and digits, so that
@@ -299,7 +325,7 @@ func buildRows(f *File, m match, movedTo, movedFrom []*Move) []Row {
 }
 
 // Deleted and inserted lines are paired as one edited line when at least
-// this share of their words is common.
+// this share of their weighted words is common.
 const minSimilarity = 0.5
 
 // Blocks with more candidate pairs than this are not searched for edits.
@@ -307,40 +333,44 @@ const maxPairCells = 40000
 
 // pairLines chooses which deleted lines of a block were edited into which
 // inserted lines. It returns index pairs into dels and ins, in order. The
-// pairing keeps line order and maximizes total similarity.
+// pairing keeps line order and maximizes the total weight of the words
+// that paired lines have in common, so that a pair sharing much text wins
+// over several pairs that share little.
 func pairLines(f *File, dels, ins []int, movedTo, movedFrom []*Move) [][2]int {
 	if len(dels) == 0 || len(ins) == 0 || len(dels)*len(ins) > maxPairCells {
 		return nil
 	}
-	oldTok := make([][]string, len(dels))
+	oldWords := make([][]word, len(dels))
+	oldTotal := make([]float64, len(dels))
 	for i, l := range dels {
-		if movedTo[l] == nil {
-			oldTok[i] = words(f.Old[l])
-		}
+		oldWords[i], oldTotal[i] = words(f.Old[l])
 	}
-	newTok := make([][]string, len(ins))
+	newWords := make([][]word, len(ins))
+	newTotal := make([]float64, len(ins))
 	for j, l := range ins {
-		if movedFrom[l] == nil {
-			newTok[j] = words(f.New[l])
-		}
+		newWords[j], newTotal[j] = words(f.New[l])
 	}
 	w := len(ins) + 1
-	sim := make([]float64, len(dels)*len(ins))
+	score := make([]float64, len(dels)*len(ins)) // 0 for lines that may not pair
 	best := make([]float64, (len(dels)+1)*w)
 	for i := range dels {
 		for j := range ins {
-			a, b := oldTok[i], newTok[j]
 			s := 0.0
 			switch {
 			case movedTo[dels[i]] != nil || movedFrom[ins[j]] != nil:
 			case f.Old[dels[i]] == f.New[ins[j]]:
-				s = 1
-			case len(a) > 0 && len(b) > 0:
-				s = 2 * float64(lcsLen(a, b)) / float64(len(a)+len(b))
+				// The small bonus lets identical lines without words,
+				// such as braces, pair when nothing better competes.
+				s = oldTotal[i] + 0.01
+			case oldTotal[i]+newTotal[j] > 0:
+				common := commonWeight(oldWords[i], newWords[j])
+				if 2*common/(oldTotal[i]+newTotal[j]) >= minSimilarity {
+					s = common
+				}
 			}
-			sim[i*len(ins)+j] = s
+			score[i*len(ins)+j] = s
 			v := max(best[i*w+j+1], best[(i+1)*w+j])
-			if s >= minSimilarity {
+			if s > 0 {
 				v = max(v, best[i*w+j]+s)
 			}
 			best[(i+1)*w+j+1] = v
@@ -348,9 +378,9 @@ func pairLines(f *File, dels, ins []int, movedTo, movedFrom []*Move) [][2]int {
 	}
 	var pairs [][2]int
 	for i, j := len(dels), len(ins); i > 0 && j > 0; {
-		s := sim[(i-1)*len(ins)+j-1]
+		s := score[(i-1)*len(ins)+j-1]
 		switch {
-		case s >= minSimilarity && best[i*w+j] == best[(i-1)*w+j-1]+s:
+		case s > 0 && best[i*w+j] == best[(i-1)*w+j-1]+s:
 			pairs = append(pairs, [2]int{i - 1, j - 1})
 			i, j = i-1, j-1
 		case best[i*w+j] == best[(i-1)*w+j]:
@@ -363,6 +393,73 @@ func pairLines(f *File, dels, ins []int, movedTo, movedFrom []*Move) [][2]int {
 		pairs[l], pairs[r] = pairs[r], pairs[l]
 	}
 	return pairs
+}
+
+// word is a token that counts when two lines are compared.
+type word struct {
+	text   string
+	weight float64
+}
+
+// keywordWeight is the weight of a keyword relative to any other word.
+// Two lines that share only a keyword, such as two return statements, are
+// then not taken for one edited line.
+const keywordWeight = 0.25
+
+// keywords lists words that are reserved or name built-in types in common
+// programming languages.
+var keywords = map[string]bool{}
+
+func init() {
+	for _, k := range strings.Fields(`
+		and as async auto await bool boolean break byte case catch chan char
+		class const continue def default defer del do double elif else end
+		enum except export extends extern false final finally float fn for
+		from func function go goto if impl implements import in int int8
+		int16 int32 int64 interface is lambda let long map match mod mut new
+		nil none not null or package pass private protected pub public raise
+		range return select self short signed sizeof static string struct
+		super switch template then this throw true try type typedef uint
+		uint8 uint16 uint32 uint64 union unsigned use using var virtual void
+		volatile where while with yield`) {
+		keywords[k] = true
+	}
+}
+
+// words returns the words of s with their weights, and the total weight.
+// Spaces and punctuation do not count.
+func words(s string) (out []word, total float64) {
+	for _, t := range tokens(s) {
+		text := s[t.Start:t.End]
+		if r, _ := utf8.DecodeRuneInString(text); runeClass(r) != 1 {
+			continue
+		}
+		w := 1.0
+		if keywords[strings.ToLower(text)] {
+			w = keywordWeight
+		}
+		out = append(out, word{text, w})
+		total += w
+	}
+	return out, total
+}
+
+// commonWeight returns the largest total weight of a sequence of words
+// that a and b have in common.
+func commonWeight(a, b []word) float64 {
+	prev := make([]float64, len(b)+1)
+	cur := make([]float64, len(b)+1)
+	for i := range a {
+		for j := range b {
+			if a[i].text == b[j].text {
+				cur[j+1] = prev[j] + a[i].weight
+			} else {
+				cur[j+1] = max(cur[j], prev[j+1])
+			}
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
 }
 
 // token is a word, a run of spaces, or a single other character.
@@ -399,33 +496,6 @@ func runeClass(r rune) int {
 		return 2
 	}
 	return 0
-}
-
-// words returns the tokens of s that are not spaces.
-func words(s string) []string {
-	var out []string
-	for _, t := range tokens(s) {
-		if !t.space {
-			out = append(out, s[t.Start:t.End])
-		}
-	}
-	return out
-}
-
-func lcsLen(a, b []string) int {
-	prev := make([]int, len(b)+1)
-	cur := make([]int, len(b)+1)
-	for i := range a {
-		for j := range b {
-			if a[i] == b[j] {
-				cur[j+1] = prev[j] + 1
-			} else {
-				cur[j+1] = max(cur[j], prev[j+1])
-			}
-		}
-		prev, cur = cur, prev
-	}
-	return prev[len(b)]
 }
 
 // Lines with more token pairs than this are marked as changed in full.

@@ -79,6 +79,8 @@ func TestEditedLinesPairBySimilarity(t *testing.T) {
 	}
 }
 
+// The brace between the old and new statements is unchanged, but it must
+// not keep the assignment above it from pairing with its edit below it.
 func TestRewrittenFunction(t *testing.T) {
 	f := &File{
 		Old: lines(`
@@ -101,14 +103,14 @@ func (p Policy) Next(attempt int) time.Duration {
 	Files([]*File{f})
 	check(t, f, `
   func (p Policy) Next(attempt int) time.Duration {
-+     d := p.Base << uint(attempt)
-~     if [attempt] > p.[MaxAttempts] { =>     if [d] > p.[Cap] {
+-     if attempt > p.MaxAttempts {
 -         return 0
+-     }
+~     d := p.Base << attempt =>     d := p.Base << [uint(]attempt[)]
++     if d > p.Cap {
 +         d = p.Cap
-      }
--     d := p.Base << attempt
--     return d
-+     return p.jitter(d)
++     }
+~     return d =>     return [p.jitter(]d[)]
   }
 `)
 }
@@ -175,46 +177,94 @@ func b() {}
 `)
 }
 
-// The closing lines of the moved function equal those of a deleted one, so
-// a line diff aligns them. The move must still cover the whole function.
+// A line diff may align the braces of a moved function with those of an
+// unrelated one. The move must still cover the whole function, and the
+// lines that lose their partner count as deleted.
 func TestMoveExtendsOverAlignedBraces(t *testing.T) {
-	clamp := `
-func clamp(d, max time.Duration) time.Duration {
-    if d > max {
-        return max
-    }
-    return d
+	clamp := []string{
+		"func clamp(d, max time.Duration) time.Duration {",
+		"    if d > max {",
+		"        return max",
+		"    }",
+		"    return d",
+		"}",
+	}
+	total := []string{
+		"func total(values []int) int {",
+		"    for _, v := range values {",
+		"        sum += v",
+		"    }",
+		"    return sum",
+		"}",
+	}
+	f := &File{
+		Old: append(append(append([]string{}, clamp...), ""), total...),
+		New: append([]string{"package p"}, clamp...),
+	}
+	// Only the braces of total are aligned, with the braces of the new clamp.
+	m := match{make([]int, len(f.Old)), make([]int, len(f.New))}
+	for i := range m.oldTo {
+		m.oldTo[i] = -1
+	}
+	for j := range m.newFrom {
+		m.newFrom[j] = -1
+	}
+	m.oldTo[10], m.newFrom[4] = 4, 10
+	m.oldTo[12], m.newFrom[6] = 6, 12
+
+	movedTo, movedFrom := findMoves([]*File{f}, []match{m})
+	for i := range clamp {
+		if to := movedTo[0][i]; to == nil || to.Line != i+1 {
+			t.Errorf("old line %d moved to %+v, want new line %d", i, to, i+1)
+		}
+		if from := movedFrom[0][i+1]; from == nil || from.Line != i {
+			t.Errorf("new line %d moved from %+v, want old line %d", i+1, from, i)
+		}
+	}
+	if m.oldTo[10] != -1 || m.oldTo[12] != -1 {
+		t.Errorf("braces of total are still aligned: %v", m.oldTo)
+	}
 }
-`
-	keep := `
-func next(p Policy) time.Duration {
-    return p.Base
-}
-`
-	total := `
-func total(values []int) int {
-    sum := 0
-    for _, v := range values {
-        sum += v
-    }
-    return sum
-}
-`
-	end := "\nfunc last() {}\n"
-	f := &File{Old: lines(clamp + keep + total + end), New: lines(keep + clamp + end)}
+
+// Two lines that share only a keyword are not one edited line, while a
+// changed type name is.
+func TestKeywordsCountLess(t *testing.T) {
+	f := &File{
+		Old: lines("a\nreturn sum\nb\nMaxAttempts int\nc\n"),
+		New: lines("a\nreturn d\nb\nMaxAttempts uint\nc\n"),
+	}
 	Files([]*File{f})
-	to, from := 0, 0
-	for _, r := range f.Rows {
-		if r.MovedTo != nil {
-			to++
-		}
-		if r.MovedFrom != nil {
-			from++
-		}
+	check(t, f, `
+  a
+- return sum
++ return d
+  b
+~ MaxAttempts [int] => MaxAttempts [uint]
+  c
+`)
+}
+
+// The added loop starts with the same line as the loop after it. A plain
+// line diff reports the body, the closing brace and the next loop's first
+// line as added. The block must be reported as one whole loop.
+func TestAddedBlockBoundaries(t *testing.T) {
+	f := &File{
+		Old: lines("func a() {\n}\n\nfor a {\n    one()\n}\nend\n"),
+		New: lines("func a() {\n}\n\nfor a {\n    zero()\n}\nfor a {\n    one()\n}\nend\n"),
 	}
-	if to != 6 || from != 6 {
-		t.Errorf("%d lines moved away and %d moved in, want 6 and 6:\n%s", to, from, render(f))
-	}
+	Files([]*File{f})
+	check(t, f, `
+  func a() {
+  }
+
++ for a {
++     zero()
++ }
+  for a {
+      one()
+  }
+  end
+`)
 }
 
 func TestMoveAcrossFiles(t *testing.T) {
