@@ -9,6 +9,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -48,6 +49,7 @@ type treePanel struct {
 	userOpen map[string]bool
 
 	toggle    [2]widget.Clickable
+	showAll   widget.Clickable // the link that shows all files when none changed
 	list      widget.List
 	rowHeight int // height of a list row in pixels, as last laid out
 	cursor    int // index into visible that the keyboard moves from
@@ -185,7 +187,7 @@ func (t *treePanel) flatten() {
 	var walk func(nodes []*node)
 	walk = func(nodes []*node) {
 		for _, n := range nodes {
-			if t.filtered() && !n.changed && n.path != infoPath {
+			if t.changedOnly && !n.changed && n.path != infoPath {
 				continue
 			}
 			t.visible = append(t.visible, n)
@@ -196,12 +198,6 @@ func (t *treePanel) flatten() {
 	}
 	walk(t.roots)
 	t.cursor = min(t.cursor, max(len(t.visible)-1, 0))
-}
-
-// filtered reports whether the tree shows only changed files. A review
-// without changes shows every file, since the filter would leave nothing.
-func (t *treePanel) filtered() bool {
-	return t.changedOnly && t.changes > 0
 }
 
 func (t *treePanel) setChangedOnly(on bool) {
@@ -305,7 +301,7 @@ func (a *App) layoutTree(gtx C) D {
 				layout.Flexed(1, a.label(fmt.Sprintf("Files, %d changed", t.changes), colDim).Layout),
 				layout.Rigid(func(gtx C) D {
 					active := 0
-					if t.filtered() {
+					if t.changedOnly {
 						active = 1
 					}
 					return a.toggle(gtx, &t.toggle, [2]string{"All", "Changed"}, active,
@@ -322,7 +318,29 @@ func (a *App) layoutTree(gtx C) D {
 					a.treeMenu(t.visible[i])
 				}
 			}
-			return material.List(a.th, &t.list).Layout(gtx, len(t.visible), func(gtx C, i int) D {
+			// With only changed files shown and none changed, a last row
+			// says so and offers all files.
+			count := len(t.visible)
+			if t.changedOnly && t.changes == 0 {
+				count++
+			}
+			if t.showAll.Clicked(gtx) {
+				t.setChangedOnly(false)
+			}
+			return material.List(a.th, &t.list).Layout(gtx, count, func(gtx C, i int) D {
+				if i == len(t.visible) {
+					return layout.Inset{Left: 20, Top: 6}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(a.label("No changed files.", colDim).Layout),
+							layout.Rigid(func(gtx C) D {
+								return t.showAll.Layout(gtx, func(gtx C) D {
+									pointer.CursorPointer.Add(gtx.Ops)
+									return a.label("Show all files", colAccent).Layout(gtx)
+								})
+							}),
+						)
+					})
+				}
 				if t.visible[i].click.Clicked(gtx) {
 					clicked = i
 				}
