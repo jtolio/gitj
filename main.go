@@ -520,6 +520,12 @@ Mouse:
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
 
+Comment counters in the tree (merge request):
+  ●3                      3 threads that wait to be resolved
+  ○2                      2 of your comments that are not published yet
+  ✓4                      4 resolved threads
+  •1                      1 comment that cannot be resolved, such as a general note
+
 Keys:
   Tab, shift-Tab          move focus between the history, tree and file panels
   up, down, j, k          move within the focused panel (shift extends the commit range)

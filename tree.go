@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"sort"
 	"strings"
 
@@ -28,14 +29,12 @@ type node struct {
 	parent     *node
 	children   []*node
 	status     byte // A, D, R or M for a changed file, otherwise 0
-	// comments counts the comments on a file in the shown diff, on the
-	// merge request for its entry, or below a directory. unresolved says
-	// that one of them is in a thread that is still open.
-	comments   int
-	unresolved bool
-	changed    bool // a changed file, or a directory that contains one
-	open       bool
-	click      widget.Clickable
+	// tally counts the comments on a file in the shown diff, on the
+	// merge request for its entry, or below a directory.
+	tally   tally
+	changed bool // a changed file, or a directory that contains one
+	open    bool
+	click   widget.Clickable
 }
 
 type treePanel struct {
@@ -58,11 +57,7 @@ type treePanel struct {
 // build creates the tree for a review: every file at the reviewed commit,
 // plus the files that the changes deleted.
 func (t *treePanel) build(rev *review, mr *forge.Review) {
-	// count adds the comments of a thread to the node with a path.
-	type tally struct {
-		comments   int
-		unresolved bool
-	}
+	// count adds a thread to the tally of the node with a path.
 	tallies := map[string]*tally{}
 	count := func(path string, th *forge.Thread) {
 		t := tallies[path]
@@ -70,12 +65,7 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 			t = &tally{}
 			tallies[path] = t
 		}
-		for _, n := range th.Notes {
-			if !n.System {
-				t.comments++
-				t.unresolved = t.unresolved || th.Resolvable && !th.Resolved || n.Draft
-			}
-		}
+		t.add(th)
 	}
 	for i, threads := range rev.placed {
 		for _, p := range threads {
@@ -106,8 +96,10 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 		if t := tallies[path]; t != nil {
 			// The count also shows on the directories above the file.
 			for p := n; p != nil; p = p.parent {
-				p.comments += t.comments
-				p.unresolved = p.unresolved || t.unresolved
+				p.tally.open += t.open
+				p.tally.drafts += t.drafts
+				p.tally.resolved += t.resolved
+				p.tally.other += t.other
 			}
 		}
 		parent.children = append(parent.children, n)
@@ -134,7 +126,7 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 			}
 		}
 		if t := tallies[infoPath]; t != nil {
-			infoNode.comments, infoNode.unresolved = t.comments, t.unresolved
+			infoNode.tally = *t
 		}
 	}
 	root.children = append(root.children, infoNode)
@@ -389,17 +381,7 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D { return arrow(gtx, n.dir, n.open) }),
 						layout.Flexed(1, a.label(n.name, col).Layout),
-						layout.Rigid(func(gtx C) D {
-							if n.comments == 0 {
-								return D{}
-							}
-							// Comments that still need attention stand out.
-							col := colGutter
-							if n.unresolved {
-								col = colForge
-							}
-							return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("[%d]", n.comments), col).Layout)
-						}),
+						layout.Rigid(func(gtx C) D { return a.tallyCounters(gtx, n.tally) }),
 						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
 					)
 				})
@@ -428,4 +410,58 @@ func arrow(gtx C, show, open bool) D {
 		paint.FillShape(gtx.Ops, colDim, clip.Outline{Path: p.End()}.Op())
 	}
 	return D{Size: size}
+}
+
+// tally counts the comment threads at a place by what they still ask
+// for.
+type tally struct {
+	open     int // threads that wait to be resolved
+	drafts   int // comments of the user that are not published
+	resolved int // threads that are resolved
+	other    int // published comments that cannot be resolved
+}
+
+// add counts one thread. Its drafts count on their own, and the thread
+// itself counts once it has a published comment.
+func (t *tally) add(th *forge.Thread) {
+	published := false
+	for _, n := range th.Notes {
+		if n.Draft {
+			t.drafts++
+		} else if !n.System {
+			published = true
+		}
+	}
+	switch {
+	case !published:
+	case th.Resolved:
+		t.resolved++
+	case th.Resolvable:
+		t.open++
+	default:
+		t.other++
+	}
+}
+
+// tallyCounters draws the counters of a tree row: open threads, drafts,
+// resolved threads and other comments, each with its own mark and color.
+// A counter of zero is left out.
+func (a *App) tallyCounters(gtx C, t tally) D {
+	var children []layout.FlexChild
+	counter := func(mark string, n int, col color.NRGBA) {
+		if n > 0 {
+			children = append(children, layout.Rigid(func(gtx C) D {
+				return layout.Inset{Right: 6}.Layout(gtx, a.code(fmt.Sprintf("%s%d", mark, n), col).Layout)
+			}))
+		}
+	}
+	counter("●", t.open, colForge)
+	counter("○", t.drafts, colDraft)
+	counter("✓", t.resolved, colGutter)
+	counter("•", t.other, colGutter)
+	if len(children) == 0 {
+		return D{}
+	}
+	// The space keeps the counters apart from a name that is cut short.
+	return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D { return layout.Flex{}.Layout(gtx, children...) })
 }

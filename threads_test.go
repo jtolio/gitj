@@ -90,3 +90,22 @@ func TestFollow(t *testing.T) {
 		t.Error("follow of a line that does not exist succeeded")
 	}
 }
+
+func TestTally(t *testing.T) {
+	note := func(draft bool) *forge.Note { return &forge.Note{Draft: draft} }
+	threads := []*forge.Thread{
+		{Resolvable: true, Notes: []*forge.Note{note(false), note(false)}},    // open
+		{Resolvable: true, Notes: []*forge.Note{note(false), note(true)}},     // open, with a draft reply
+		{Resolvable: true, Resolved: true, Notes: []*forge.Note{note(false)}}, // resolved
+		{Notes: []*forge.Note{note(false)}},                                   // a general note
+		{Notes: []*forge.Note{note(true)}},                                    // a new thread that is a draft
+		{Notes: []*forge.Note{{System: true}}},                                // written by the forge
+	}
+	var got tally
+	for _, th := range threads {
+		got.add(th)
+	}
+	if want := (tally{open: 2, drafts: 2, resolved: 1, other: 1}); got != want {
+		t.Errorf("tally = %+v, want %+v", got, want)
+	}
+}
