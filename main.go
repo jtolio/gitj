@@ -72,7 +72,10 @@ type App struct {
 
 // review is the comparison that the selected commits define.
 type review struct {
-	from, to  repo.Hash
+	from, to repo.Hash
+	// commits lists the reviewed commits from newest to oldest: the
+	// selection, or the history tip when nothing is selected.
+	commits   []repo.Hash
 	files     map[string]repo.File // every file in the tree of to
 	changes   []repo.Change        // sorted by path
 	changeIdx map[string]int
@@ -120,10 +123,14 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string) (*App,
 // tip of the history.
 func (a *App) startReview() {
 	h := &a.history
-	rev := &review{from: h.hist.Tip, to: h.hist.Tip}
+	rev := &review{from: h.hist.Tip, to: h.hist.Tip, commits: []repo.Hash{h.hist.Tip}}
 	if len(h.sel) > 0 {
 		rev.to = h.hist.Commits[h.sel[0]].Hash
 		rev.from = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent
+		rev.commits = rev.commits[:0]
+		for _, i := range h.sel {
+			rev.commits = append(rev.commits, h.hist.Commits[i].Hash)
+		}
 	}
 	a.gen++
 	gen := a.gen
@@ -196,15 +203,14 @@ func computeDiffs(r *repo.Repo, changes []repo.Change) []*fileDiff {
 func (a *App) setReview(rev *review) {
 	a.rev, a.err = rev, nil
 	a.tree.build(rev)
+	// The open file stays open when the new review changed it, or when
+	// the review has no changes and still has the file. Otherwise the
+	// commit details come first.
 	path := a.file.path
 	_, isFile := rev.files[path]
 	_, isChange := rev.changeIdx[path]
-	switch {
-	case isChange, isFile && len(rev.changes) == 0:
-	case len(rev.changes) > 0:
-		path = rev.changes[0].Path
-	case !isFile:
-		path = ""
+	if !isChange && !(isFile && len(rev.changes) == 0) {
+		path = infoPath
 	}
 	a.openFile(path)
 	a.tree.reveal(path)

@@ -76,6 +76,11 @@ func (t *treePanel) build(rev *review) {
 			}
 		}
 	}
+	info := "Commit message"
+	if n := len(rev.commits); n > 1 {
+		info = fmt.Sprintf("%d commit messages", n)
+	}
+	root.children = append(root.children, &node{name: info, path: infoPath, parent: root})
 	for path := range rev.files {
 		var status byte
 		if i, ok := rev.changeIdx[path]; ok {
@@ -110,6 +115,9 @@ func dirOf(path string) string {
 // sortNodes orders directories before files, then by name.
 func sortNodes(nodes []*node) {
 	sort.Slice(nodes, func(i, j int) bool {
+		if a, b := nodes[i].path == infoPath, nodes[j].path == infoPath; a != b {
+			return a // the commit details come first
+		}
 		if nodes[i].dir != nodes[j].dir {
 			return nodes[i].dir
 		}
@@ -122,7 +130,7 @@ func (t *treePanel) flatten() {
 	var walk func(nodes []*node)
 	walk = func(nodes []*node) {
 		for _, n := range nodes {
-			if t.filtered() && !n.changed {
+			if t.filtered() && !n.changed && n.path != infoPath {
 				continue
 			}
 			t.visible = append(t.visible, n)
@@ -281,6 +289,8 @@ func (a *App) layoutTree(gtx C) D {
 func (a *App) treeRow(gtx C, i int, n *node) D {
 	col := colDim
 	switch {
+	case n.path == infoPath:
+		col = colAccent
 	case n.status != 0:
 		col = rgb(statusColors[n.status])
 	case n.changed:

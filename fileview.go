@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"gioui.org/io/event"
@@ -33,6 +34,7 @@ const (
 type filePanel struct {
 	path, title string
 	notice      string // shown in place of content
+	info        bool   // the panel shows commit details, not a file
 	pending     bool   // the diff of this file is still being computed
 
 	old, new     []string
@@ -102,6 +104,10 @@ func (a *App) openFile(name string) {
 		toggle: f.toggle, foldToggle: f.foldToggle, list: f.list, scrollX: f.scrollX,
 		expanded: map[int]bool{}}
 	if name == "" || a.rev == nil {
+		return
+	}
+	if name == infoPath {
+		a.openInfo()
 		return
 	}
 	if i, ok := a.rev.changeIdx[name]; ok {
@@ -666,6 +672,9 @@ func (a *App) lineSpec(row, side, cols int) lineSpec {
 		moved = r.MovedFrom != nil
 	}
 	s.nums[0], s.text = line+1, lines[line]
+	if f.info {
+		s.nums[0] = 0 // commit details have no line numbers
+	}
 	if hl != nil {
 		s.hl = hl[line]
 	}
@@ -786,4 +795,62 @@ func (a *App) drawText(gtx C, x float32, s string, c color.NRGBA) {
 	}
 	defer op.Offset(image.Pt(int(math.Round(float64(x))), 0)).Push(gtx.Ops).Pop()
 	a.code(s, c).Layout(unbounded(gtx))
+}
+
+// infoPath is the path of the tree entry that shows the details of the
+// reviewed commits. No file can have this path.
+const infoPath = "\x00commits"
+
+// openInfo shows the header and the message of every reviewed commit.
+func (a *App) openInfo() {
+	f := &a.file
+	f.info = true
+	f.title = "Commit message"
+	if n := len(a.rev.commits); n > 1 {
+		f.title = fmt.Sprintf("%d commit messages", n)
+	}
+	add := func(text string, spans ...span) {
+		if len(spans) == 0 {
+			spans = []span{{0, len(text), colFg}}
+		}
+		f.new = append(f.new, text)
+		f.newHL = append(f.newHL, spans)
+	}
+	// field adds a line with a dimmed label in a fixed column.
+	field := func(label, value string) {
+		text := fmt.Sprintf("%-11s%s", label, value)
+		add(text, span{0, 11, colDim}, span{11, len(text), colFg})
+	}
+	const date = "2006-01-02 15:04:05 -0700"
+	for i, hash := range a.rev.commits {
+		d, err := a.repo.Detail(hash)
+		if err != nil {
+			f.notice = err.Error()
+			return
+		}
+		if i > 0 {
+			add("")
+		}
+		add("commit "+d.Hash.String(), span{0, 7 + len(d.Hash.String()), colModified})
+		for _, p := range d.Parents {
+			field("Parent:", p.String())
+		}
+		field("Author:", fmt.Sprintf("%s <%s>", d.Author.Name, d.Author.Email))
+		field("Date:", d.Author.When.Format(date))
+		if c, a := d.Committer, d.Author; c.Name != a.Name || c.Email != a.Email || !c.When.Equal(a.When) {
+			field("Committer:", fmt.Sprintf("%s <%s>", d.Committer.Name, d.Committer.Email))
+			field("Committed:", d.Committer.When.Format(date))
+		}
+		add("")
+		for _, line := range diff.Lines(strings.TrimRight(d.Message, "\n")) {
+			add("    " + line)
+		}
+	}
+	f.old, f.oldHL = f.new, f.newHL
+	f.rows = make([]diff.Row, len(f.new))
+	for i := range f.rows {
+		f.rows[i] = diff.Row{Old: i, New: i}
+	}
+	f.digits = 0
+	f.rebuild()
 }

@@ -89,6 +89,9 @@ func (a *App) commitMenu(i int) {
 }
 
 func (a *App) treeMenu(n *node) {
+	if n.path == infoPath {
+		return
+	}
 	a.openMenu(menuItem{"Copy path", func(gtx C) { a.copyText(gtx, strings.TrimSuffix(n.path, "/")) }})
 }
 
@@ -108,8 +111,11 @@ func (a *App) fileMenu(pos f32.Point) {
 			side, _ := f.locate(pos, a.cell, -2)
 			f.sel = selection{side: side, placed: true, head: textPos{len(f.vrows) - 1, math.MaxInt32}}
 		}},
-		menuItem{"Copy path", func(gtx C) { a.copyText(gtx, f.path) }},
 	)
+	if !f.info {
+		a.menu.items = append(a.menu.items, menuItem{"Copy path", func(gtx C) { a.copyText(gtx, f.path) }})
+		a.menu.clicks = make([]widget.Clickable, len(a.menu.items))
+	}
 }
 
 // layoutMenu draws the open context menu over the window. Choosing an

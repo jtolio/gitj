@@ -250,6 +250,37 @@ func (r *Repo) Log(limit int, all bool, rev string) (*History, error) {
 	return hist, nil
 }
 
+// Signature is who wrote or committed a commit, and when.
+type Signature struct {
+	Name, Email string
+	When        time.Time
+}
+
+// Detail is the header and the message of a commit.
+type Detail struct {
+	Hash              Hash
+	Parents           []Hash
+	Author, Committer Signature
+	Message           string
+}
+
+// Detail loads the header and the message of a commit.
+func (r *Repo) Detail(h Hash) (Detail, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.r.CommitObject(h)
+	if err != nil {
+		return Detail{}, fmt.Errorf("read commit %s: %w", h, err)
+	}
+	return Detail{
+		Hash:      c.Hash,
+		Parents:   c.ParentHashes,
+		Author:    Signature{c.Author.Name, c.Author.Email, c.Author.When},
+		Committer: Signature{c.Committer.Name, c.Committer.Email, c.Committer.When},
+		Message:   c.Message,
+	}, nil
+}
+
 // peel resolves an annotated tag to the commit it points at. It returns
 // the zero hash when h does not lead to a commit.
 func (r *Repo) peel(h Hash) Hash {

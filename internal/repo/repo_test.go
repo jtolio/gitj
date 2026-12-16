@@ -95,6 +95,15 @@ func TestLog(t *testing.T) {
 		t.Errorf("order from HEAD = %q, want %q", got, want)
 	}
 
+	d, err := r.Detail(h.Commits[1].Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Message != "M1\n" || len(d.Parents) != 2 || d.Author.Name != "T" || d.Author.Email != "t@example.com" ||
+		d.Committer.When.UTC().Format("15:04:05") != "00:00:06" {
+		t.Errorf("detail of M1 = %+v", d)
+	}
+
 	h, err = r.Log(100, false, "HEAD~1^2")
 	if err != nil {
 		t.Fatal(err)
