@@ -1,0 +1,173 @@
+package repo
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gitj/internal/graph"
+)
+
+// script runs shell commands in a new repository and returns its path.
+func script(t *testing.T, cmds string) string {
+	t.Helper()
+	dir := t.TempDir()
+	cmd := exec.Command("sh", "-ec", `
+git init -q -b main .
+git config user.name T
+git config user.email t@example.com
+n=0
+commit() { n=$((n+1)); echo "$1" >> "${2:-file}"; git add -A; GIT_COMMITTER_DATE="2026-01-01T00:00:$(printf %02d $n)Z" git commit -q -m "$1"; }
+merge() { n=$((n+1)); GIT_COMMITTER_DATE="2026-01-01T00:00:$(printf %02d $n)Z" git merge -q --no-ff -m "$1" "$2"; }
+`+cmds)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("script: %v\n%s", err, out)
+	}
+	return dir
+}
+
+func subjects(h *History) string {
+	var s []string
+	for _, c := range h.Commits {
+		s = append(s, c.Subject)
+	}
+	return strings.Join(s, " ")
+}
+
+const branchy = `
+commit s1
+commit s2
+git checkout -q -b topic
+commit t1 other
+commit t2 other
+git checkout -q main
+commit s3
+merge M1 topic
+git checkout -q -b wip
+commit w1 third
+git checkout -q main
+commit s4
+git tag -a v1 -m v1
+`
+
+func TestLog(t *testing.T) {
+	r, err := Open(script(t, branchy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.Log(100, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subjects(h), "s4 w1 M1 t2 t1 s3 s2 s1"; got != want {
+		t.Fatalf("order = %q, want %q", got, want)
+	}
+	if h.Mainline != 0 || h.Truncated {
+		t.Errorf("Mainline = %d, Truncated = %v", h.Mainline, h.Truncated)
+	}
+	var names []string
+	for _, ref := range h.Commits[0].Refs {
+		names = append(names, ref.Name)
+	}
+	if got := strings.Join(names, " "); got != "HEAD main v1" {
+		t.Errorf("refs of s4 = %q", got)
+	}
+
+	nodes := make([]graph.Node, len(h.Commits))
+	for i, c := range h.Commits {
+		nodes[i].Parents = c.Parents
+	}
+	rows := graph.Layout(nodes, h.Mainline, true)
+	if !rows[4].Stub || rows[1].Stub {
+		t.Errorf("t1 = %+v, w1 = %+v, want t1 detached and w1 attached", rows[4], rows[1])
+	}
+
+	h, err = r.Log(100, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subjects(h), "s4 M1 t2 t1 s3 s2 s1"; got != want {
+		t.Errorf("order from HEAD = %q, want %q", got, want)
+	}
+
+	h, err = r.Log(3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subjects(h); got != "s4 M1 s3" || !h.Truncated {
+		t.Errorf("limited = %q, truncated %v", got, h.Truncated)
+	}
+	if p := h.Commits[1].Parents; len(p) != 2 || p[0] != 2 || p[1] != -1 {
+		t.Errorf("M1 parents = %v, want [2 -1]", p)
+	}
+}
+
+func TestChangesAndContent(t *testing.T) {
+	dir := script(t, `
+mkdir d
+printf 'one\ntwo\nthree\nfour\nfive\nsix\n' > d/keep
+echo gone > gone
+printf 'a\000b' > bin
+commit base
+git mv d/keep d/renamed
+rm gone
+echo new > added
+echo more >> file
+commit change
+`)
+	r, err := Open(filepath.Join(dir, "d"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.Log(10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, base := h.Commits[0], h.Commits[1]
+	changes, err := r.Changes(head.FirstParent, head.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range changes {
+		got = append(got, string(c.Status())+" "+c.Path)
+	}
+	if s := strings.Join(got, ", "); s != "A added, R d/renamed, M file, D gone" {
+		t.Errorf("changes = %s", s)
+	}
+	if changes[1].OldPath != "d/keep" {
+		t.Errorf("rename OldPath = %q", changes[1].OldPath)
+	}
+
+	all, err := r.Changes(base.FirstParent, base.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 4 || all[0].Status() != 'A' {
+		t.Errorf("root commit changes = %+v", all)
+	}
+
+	files, err := r.Files(base.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	if s := strings.Join(paths, " "); s != "bin d/keep file gone" {
+		t.Errorf("files = %s", s)
+	}
+	c, err := r.Content(files[0])
+	if err != nil || c.Notice != "binary file (3 bytes)" {
+		t.Errorf("bin content = %+v, %v", c, err)
+	}
+	c, err = r.Content(files[3])
+	if err != nil || c.Text != "gone\n" {
+		t.Errorf("gone content = %+v, %v", c, err)
+	}
+}

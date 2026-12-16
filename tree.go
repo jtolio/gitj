@@ -1,0 +1,316 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"sort"
+	"strings"
+
+	"gioui.org/f32"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+)
+
+type node struct {
+	name, path string
+	dir        bool
+	depth      int
+	parent     *node
+	children   []*node
+	status     byte // A, D, R or M for a changed file, otherwise 0
+	changed    bool // a changed file, or a directory that contains one
+	open       bool
+	click      widget.Clickable
+}
+
+type treePanel struct {
+	roots []*node
+	// visible is the flattened tree as the list shows it.
+	visible     []*node
+	changedOnly bool
+	changes     int
+	// userOpen records directories that the user opened or closed, by
+	// path. Other directories are open when they contain a change.
+	userOpen map[string]bool
+
+	toggle [2]widget.Clickable
+	list   widget.List
+	cursor int // index into visible that the keyboard moves from
+}
+
+// build creates the tree for a review: every file at the reviewed commit,
+// plus the files that the changes deleted.
+func (t *treePanel) build(rev *review) {
+	dirs := map[string]*node{}
+	root := &node{dir: true, depth: -1}
+	var dirFor func(path string) *node
+	dirFor = func(path string) *node {
+		if path == "" {
+			return root
+		}
+		if d, ok := dirs[path]; ok {
+			return d
+		}
+		parent := dirFor(dirOf(path))
+		d := &node{name: path[len(parent.path):], path: path + "/", dir: true, depth: parent.depth + 1, parent: parent}
+		d.name = strings.Trim(d.name, "/")
+		parent.children = append(parent.children, d)
+		dirs[path] = d
+		return d
+	}
+	add := func(path string, status byte) {
+		parent := dirFor(dirOf(path))
+		n := &node{name: path[strings.LastIndexByte(path, '/')+1:], path: path, depth: parent.depth + 1, parent: parent, status: status}
+		parent.children = append(parent.children, n)
+		if status != 0 {
+			for p := n; p != nil; p = p.parent {
+				p.changed = true
+			}
+		}
+	}
+	for path := range rev.files {
+		var status byte
+		if i, ok := rev.changeIdx[path]; ok {
+			status = rev.changes[i].Status()
+		}
+		add(path, status)
+	}
+	for _, c := range rev.changes {
+		if c.Status() == 'D' {
+			add(c.Path, 'D')
+		}
+	}
+	for _, d := range dirs {
+		sortNodes(d.children)
+		d.open = d.changed
+		if open, ok := t.userOpen[d.path]; ok {
+			d.open = open
+		}
+	}
+	sortNodes(root.children)
+	for _, n := range root.children {
+		n.parent = nil
+	}
+	t.roots, t.changes = root.children, len(rev.changes)
+	t.flatten()
+}
+
+func dirOf(path string) string {
+	return path[:max(strings.LastIndexByte(path, '/'), 0)]
+}
+
+// sortNodes orders directories before files, then by name.
+func sortNodes(nodes []*node) {
+	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].dir != nodes[j].dir {
+			return nodes[i].dir
+		}
+		return nodes[i].name < nodes[j].name
+	})
+}
+
+func (t *treePanel) flatten() {
+	t.visible = t.visible[:0]
+	var walk func(nodes []*node)
+	walk = func(nodes []*node) {
+		for _, n := range nodes {
+			if t.changedOnly && !n.changed {
+				continue
+			}
+			t.visible = append(t.visible, n)
+			if n.dir && n.open {
+				walk(n.children)
+			}
+		}
+	}
+	walk(t.roots)
+	t.cursor = min(t.cursor, max(len(t.visible)-1, 0))
+}
+
+func (t *treePanel) setChangedOnly(on bool) {
+	t.changedOnly = on
+	t.flatten()
+}
+
+func (t *treePanel) setOpen(n *node, open bool) {
+	n.open = open
+	t.userOpen[n.path] = open
+	t.flatten()
+}
+
+// reveal opens the directories above path and moves the cursor to it.
+func (t *treePanel) reveal(path string) {
+	if path == "" {
+		return
+	}
+	nodes := t.roots
+	for {
+		var next *node
+		for _, n := range nodes {
+			if n.path == path {
+				t.flatten()
+				for i, v := range t.visible {
+					if v == n {
+						t.cursor = i
+						scrollIntoView(&t.list, i)
+					}
+				}
+				return
+			}
+			if n.dir && strings.HasPrefix(path, n.path) {
+				next = n
+			}
+		}
+		if next == nil {
+			return
+		}
+		next.open = true
+		nodes = next.children
+	}
+}
+
+// activate opens a file, or opens or closes a directory.
+func (a *App) activate(n *node) {
+	if n.dir {
+		a.tree.setOpen(n, !n.open)
+		return
+	}
+	a.openFile(n.path)
+}
+
+func (a *App) treeKey(name key.Name) {
+	t := &a.tree
+	if len(t.visible) == 0 {
+		return
+	}
+	n := t.visible[t.cursor]
+	move := func(i int) {
+		t.cursor = min(max(i, 0), len(t.visible)-1)
+		scrollIntoView(&t.list, t.cursor)
+		if n := t.visible[t.cursor]; !n.dir {
+			a.openFile(n.path)
+		}
+	}
+	switch name {
+	case key.NameReturn, key.NameEnter:
+		a.activate(n)
+	case key.NameRightArrow, "L":
+		if n.dir && !n.open {
+			t.setOpen(n, true)
+		}
+	case key.NameLeftArrow, "H":
+		if n.dir && n.open {
+			t.setOpen(n, false)
+		} else if n.parent != nil {
+			for i, v := range t.visible {
+				if v == n.parent {
+					move(i)
+				}
+			}
+		}
+	default:
+		if delta, ok := motion(name, max(t.list.Position.Count-2, 1)); ok {
+			move(t.cursor + delta)
+		}
+	}
+}
+
+var statusColors = map[byte]uint32{'M': 0xe2c08d, 'R': 0xe2c08d, 'A': 0x73c991, 'D': 0xf14c4c}
+
+func (a *App) layoutTree(gtx C) D {
+	t := &a.tree
+	for i, n := range t.visible {
+		if n.click.Clicked(gtx) {
+			a.focus = panelTree
+			t.cursor = i
+			a.activate(n)
+			break // activate may have rebuilt t.visible
+		}
+	}
+	return panel(gtx, a.focus == panelTree,
+		func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, a.label(fmt.Sprintf("Files, %d changed", t.changes), colDim).Layout),
+				layout.Rigid(func(gtx C) D {
+					active := 0
+					if t.changedOnly {
+						active = 1
+					}
+					d, clicked := a.toggle(gtx, &t.toggle, [2]string{"All", "Changed"}, active)
+					if clicked >= 0 {
+						t.setChangedOnly(clicked == 1)
+					}
+					return d
+				}),
+			)
+		},
+		func(gtx C) D {
+			return material.List(a.th, &t.list).Layout(gtx, len(t.visible), func(gtx C, i int) D {
+				return a.treeRow(gtx, i, t.visible[i])
+			})
+		},
+	)
+}
+
+func (a *App) treeRow(gtx C, i int, n *node) D {
+	col := colDim
+	switch {
+	case n.status != 0:
+		col = rgb(statusColors[n.status])
+	case n.changed:
+		col = colModified
+	case n.dir:
+		col = colFg
+	}
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return material.Clickable(gtx, &n.click, func(gtx C) D {
+		return layout.Background{}.Layout(gtx,
+			func(gtx C) D {
+				size := gtx.Constraints.Min
+				switch {
+				case !n.dir && n.path == a.file.path:
+					fillRect(gtx, image.Rectangle{Max: size}, colSelected)
+				case i == a.tree.cursor && a.focus == panelTree:
+					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
+				}
+				return D{Size: size}
+			},
+			func(gtx C) D {
+				return layout.Inset{Left: unit.Dp(6 + 14*n.depth), Right: 14, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D { return arrow(gtx, n) }),
+						layout.Flexed(1, a.label(n.name, col).Layout),
+						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
+					)
+				})
+			},
+		)
+	})
+}
+
+// arrow draws the expand marker of a directory, and leaves the same space
+// empty for a file.
+func arrow(gtx C, n *node) D {
+	size := image.Pt(gtx.Dp(14), gtx.Dp(14))
+	if n.dir {
+		pt := func(x, y float32) f32.Point {
+			if !n.open {
+				x, y = y, x
+			}
+			return f32.Pt(x*gtx.Metric.PxPerDp, y*gtx.Metric.PxPerDp)
+		}
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(pt(2.5, 5))
+		p.LineTo(pt(10.5, 5))
+		p.LineTo(pt(6.5, 10))
+		p.Close()
+		paint.FillShape(gtx.Ops, colDim, clip.Outline{Path: p.End()}.Op())
+	}
+	return D{Size: size}
+}

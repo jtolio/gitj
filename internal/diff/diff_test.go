@@ -1,0 +1,286 @@
+package diff
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// render prints rows in a compact form for comparison:
+//
+//	"  text"            context
+//	"- text"            deleted
+//	"+ text"            inserted
+//	"~ old => new"      edited, with changed words in brackets
+//	"< text @f:n"       deleted here, moved to line n of file f
+//	"> text @f:n"       inserted here, moved from line n of file f
+func render(f *File) string {
+	var b strings.Builder
+	for _, r := range f.Rows {
+		switch r.Kind {
+		case Context:
+			fmt.Fprintf(&b, "  %s\n", f.New[r.New])
+		case Delete:
+			if r.MovedTo != nil {
+				fmt.Fprintf(&b, "< %s @%d:%d\n", f.Old[r.Old], r.MovedTo.File, r.MovedTo.Line)
+			} else {
+				fmt.Fprintf(&b, "- %s\n", f.Old[r.Old])
+			}
+		case Insert:
+			if r.MovedFrom != nil {
+				fmt.Fprintf(&b, "> %s @%d:%d\n", f.New[r.New], r.MovedFrom.File, r.MovedFrom.Line)
+			} else {
+				fmt.Fprintf(&b, "+ %s\n", f.New[r.New])
+			}
+		case Change:
+			fmt.Fprintf(&b, "~ %s => %s\n", bracket(f.Old[r.Old], r.OldMarks), bracket(f.New[r.New], r.NewMarks))
+		}
+	}
+	// Trailing spaces are dropped so expectations survive editors that strip them.
+	out := strings.Split(b.String(), "\n")
+	for i, l := range out {
+		out[i] = strings.TrimRight(l, " ")
+	}
+	return strings.Join(out, "\n")
+}
+
+func bracket(s string, marks []Mark) string {
+	for i := len(marks) - 1; i >= 0; i-- {
+		m := marks[i]
+		s = s[:m.Start] + "[" + s[m.Start:m.End] + "]" + s[m.End:]
+	}
+	return s
+}
+
+func lines(s string) []string { return Lines(strings.TrimPrefix(s, "\n")) }
+
+func check(t *testing.T, f *File, want string) {
+	t.Helper()
+	if got := render(f); got != strings.TrimPrefix(want, "\n") {
+		t.Errorf("got:\n%s\nwant:%s", got, want)
+	}
+}
+
+func TestEditedLinesPairBySimilarity(t *testing.T) {
+	f := &File{
+		Old: lines("start\ncount := 1\nprocess(a, b, c)\nend\n"),
+		New: lines("start\nreset()\nprocess(a, b, c, d)\nend\n"),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  start
+- count := 1
++ reset()
+~ process(a, b, c) => process(a, b, c[, d])
+  end
+`)
+	if f.Added != 2 || f.Removed != 2 {
+		t.Errorf("Added = %d, Removed = %d", f.Added, f.Removed)
+	}
+}
+
+func TestRewrittenFunction(t *testing.T) {
+	f := &File{
+		Old: lines(`
+func (p Policy) Next(attempt int) time.Duration {
+    if attempt > p.MaxAttempts {
+        return 0
+    }
+    d := p.Base << attempt
+    return d
+}`),
+		New: lines(`
+func (p Policy) Next(attempt int) time.Duration {
+    d := p.Base << uint(attempt)
+    if d > p.Cap {
+        d = p.Cap
+    }
+    return p.jitter(d)
+}`),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  func (p Policy) Next(attempt int) time.Duration {
++     d := p.Base << uint(attempt)
+~     if [attempt] > p.[MaxAttempts] { =>     if [d] > p.[Cap] {
+-         return 0
++         d = p.Cap
+      }
+-     d := p.Base << attempt
+-     return d
++     return p.jitter(d)
+  }
+`)
+}
+
+func TestWordMarks(t *testing.T) {
+	tests := []struct{ a, b, wantA, wantB string }{
+		{"MaxAttempts int", "MaxAttempts uint", "MaxAttempts [int]", "MaxAttempts [uint]"},
+		{"Base time.Duration", "Base, Cap time.Duration", "Base time.Duration", "Base[, Cap ]time.Duration"},
+		{"a  b", "a b", "a[  ]b", "a[ ]b"},
+		{"x := héllo(1)", "x := wörld(1)", "x := [héllo](1)", "x := [wörld](1)"},
+	}
+	for _, tt := range tests {
+		am, bm := wordMarks(tt.a, tt.b)
+		if a, b := bracket(tt.a, am), bracket(tt.b, bm); a != tt.wantA || b != tt.wantB {
+			t.Errorf("wordMarks(%q, %q) = %q, %q", tt.a, tt.b, a, b)
+		}
+	}
+}
+
+func TestMoveWithinFile(t *testing.T) {
+	f := &File{
+		Old: lines(`
+package p
+
+func clamp(d, max time.Duration) time.Duration {
+	if d > max { return max }
+	return d
+}
+
+func a() {}
+
+func b() {}
+`),
+		New: lines(`
+package p
+
+func a() {}
+
+func b() {}
+
+	func clamp(d, max time.Duration) time.Duration {
+		if d > max { return max }
+		return d
+	}
+`),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  package p
+
+< func clamp(d, max time.Duration) time.Duration { @0:6
+<     if d > max { return max } @0:7
+<     return d @0:8
+< } @0:9
+-
+  func a() {}
+
+  func b() {}
++
+>     func clamp(d, max time.Duration) time.Duration { @0:2
+>         if d > max { return max } @0:3
+>         return d @0:4
+>     } @0:5
+`)
+}
+
+// The closing lines of the moved function equal those of a deleted one, so
+// a line diff aligns them. The move must still cover the whole function.
+func TestMoveExtendsOverAlignedBraces(t *testing.T) {
+	clamp := `
+func clamp(d, max time.Duration) time.Duration {
+    if d > max {
+        return max
+    }
+    return d
+}
+`
+	keep := `
+func next(p Policy) time.Duration {
+    return p.Base
+}
+`
+	total := `
+func total(values []int) int {
+    sum := 0
+    for _, v := range values {
+        sum += v
+    }
+    return sum
+}
+`
+	end := "\nfunc last() {}\n"
+	f := &File{Old: lines(clamp + keep + total + end), New: lines(keep + clamp + end)}
+	Files([]*File{f})
+	to, from := 0, 0
+	for _, r := range f.Rows {
+		if r.MovedTo != nil {
+			to++
+		}
+		if r.MovedFrom != nil {
+			from++
+		}
+	}
+	if to != 6 || from != 6 {
+		t.Errorf("%d lines moved away and %d moved in, want 6 and 6:\n%s", to, from, render(f))
+	}
+}
+
+func TestMoveAcrossFiles(t *testing.T) {
+	helper := "func helper(values []int) int {\n\treturn len(values) * 2\n}\n"
+	a := &File{Old: Lines("package a\n\n" + helper + "\nvar x = 1\n"), New: Lines("package a\n\nvar x = 1\n")}
+	b := &File{Old: Lines("package b\n"), New: Lines("package b\n\n" + helper)}
+	Files([]*File{a, b})
+	check(t, a, `
+  package a
+
+< func helper(values []int) int { @1:2
+<     return len(values) * 2 @1:3
+< } @1:4
+-
+  var x = 1
+`)
+	check(t, b, `
+  package b
++
+> func helper(values []int) int { @0:2
+>     return len(values) * 2 @0:3
+> } @0:4
+`)
+}
+
+func TestSmallBlocksAreNotMoves(t *testing.T) {
+	f := &File{Old: lines("a {\n}\nmiddle\n"), New: lines("middle\na {\n}\n")}
+	Files([]*File{f})
+	for _, r := range f.Rows {
+		if r.MovedTo != nil || r.MovedFrom != nil {
+			t.Fatalf("unexpected move in:\n%s", render(f))
+		}
+	}
+}
+
+func TestAddedAndDeletedFiles(t *testing.T) {
+	added := &File{New: lines("one\ntwo\n")}
+	deleted := &File{Old: lines("three\n")}
+	empty := &File{}
+	Files([]*File{added, deleted, empty})
+	check(t, added, "+ one\n+ two\n")
+	check(t, deleted, "- three\n")
+	check(t, empty, "")
+}
+
+func TestLines(t *testing.T) {
+	got := Lines("a\tb\r\n\tc\n\nlast")
+	want := []string{"a   b", "    c", "", "last"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("Lines = %q, want %q", got, want)
+	}
+	if Lines("") != nil {
+		t.Error("Lines of empty text is not empty")
+	}
+}
+
+func TestManyUniqueLines(t *testing.T) {
+	var old, new []string
+	for i := range 70000 {
+		old = append(old, fmt.Sprint("line ", i))
+		new = append(new, fmt.Sprint("line ", i))
+	}
+	new[60000] = "edited line"
+	f := &File{Old: old, New: new}
+	Files([]*File{f})
+	if f.Added != 1 || f.Removed != 1 || len(f.Rows) != 70000 {
+		t.Errorf("Added = %d, Removed = %d, rows = %d", f.Added, f.Removed, len(f.Rows))
+	}
+}

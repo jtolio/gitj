@@ -1,0 +1,200 @@
+package main
+
+import (
+	_ "embed"
+	"image"
+	"image/color"
+	"log"
+	"strings"
+
+	"gioui.org/font"
+	"gioui.org/font/gofont"
+	"gioui.org/font/opentype"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/text"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+)
+
+type (
+	C = layout.Context
+	D = layout.Dimensions
+)
+
+// The bundled code font is the build of JetBrains Mono without ligatures.
+//
+//go:embed fonts/JetBrainsMonoNL-Regular.ttf
+var monoTTF []byte
+
+func rgb(c uint32) color.NRGBA {
+	return color.NRGBA{R: uint8(c >> 16), G: uint8(c >> 8), B: uint8(c), A: 0xff}
+}
+
+var (
+	colBg        = rgb(0x1e1f22)
+	colFg        = rgb(0xd4d4d4)
+	colDim       = rgb(0x8b8b8b)
+	colAccent    = rgb(0x6cb6ff)
+	colPanelHead = rgb(0x2a2b2f)
+	colHandle    = rgb(0x35373b)
+	colSelected  = rgb(0x2d4f7c)
+	colCursor    = rgb(0x37373d)
+	colModified  = rgb(0xe2c08d)
+	colAdded     = rgb(0x73c991)
+	colDeleted   = rgb(0xf14c4c)
+
+	colRowRemoved  = rgb(0x4b1818)
+	colRowAdded    = rgb(0x1e3a1e)
+	colRowEditOld  = rgb(0x3a2a1a)
+	colRowEditNew  = rgb(0x2a3a1a)
+	colMarkRemoved = rgb(0x8a3030)
+	colMarkAdded   = rgb(0x2f7a2f)
+	colRowMoved    = rgb(0x2a2a4a)
+	colMoveChip    = rgb(0x4a4a8a)
+	colRowAbsent   = rgb(0x191a1c)
+	colRowFold     = rgb(0x25262a)
+	colGutter      = rgb(0x6b6b6b)
+
+	laneColors = []color.NRGBA{
+		rgb(0x6cb6ff), rgb(0xc586c0), rgb(0xe5a04b), rgb(0x73c991),
+		rgb(0xf47067), rgb(0x56c8d8), rgb(0xd7ba7d),
+	}
+)
+
+func newTheme() (*material.Theme, font.Font) {
+	face, err := opentype.Parse(monoTTF)
+	if err != nil {
+		log.Fatalf("parse embedded font: %v", err)
+	}
+	mono := font.Font{Typeface: "JetBrains Mono NL"}
+	fonts := append(gofont.Collection(), font.FontFace{Font: mono, Face: face})
+	th := material.NewTheme()
+	th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(fonts))
+	th.TextSize = 13
+	th.Palette = material.Palette{Bg: colBg, Fg: colFg, ContrastBg: colSelected, ContrastFg: rgb(0xffffff)}
+	return th, mono
+}
+
+// cellMetrics is the size of one character cell of the code font.
+type cellMetrics struct {
+	metric  unit.Metric
+	advance float32
+	height  int
+}
+
+// measure updates the code font metrics when the display scale changes.
+func (a *App) measure(gtx C) {
+	if a.cell.metric == gtx.Metric && a.cell.advance != 0 {
+		return
+	}
+	const n = 100
+	m := op.Record(gtx.Ops)
+	d := a.code(strings.Repeat("0", n), colFg).Layout(unbounded(gtx))
+	m.Stop()
+	a.cell = cellMetrics{gtx.Metric, float32(d.Size.X) / n, d.Size.Y}
+}
+
+// unbounded returns gtx with no minimum size and no practical maximum.
+func unbounded(gtx C) C {
+	gtx.Constraints = layout.Constraints{Max: image.Pt(1<<24, 1<<24)}
+	return gtx
+}
+
+// label returns one line of text in the interface font.
+func (a *App) label(s string, c color.NRGBA) material.LabelStyle {
+	l := material.Body1(a.th, s)
+	l.Color = c
+	l.MaxLines = 1
+	return l
+}
+
+// code returns one line of text in the code font.
+func (a *App) code(s string, c color.NRGBA) material.LabelStyle {
+	l := a.label(s, c)
+	l.Font = a.mono
+	return l
+}
+
+// fill returns a widget that paints its minimum size, for layout.Background.
+func fill(c color.NRGBA) layout.Widget {
+	return func(gtx C) D {
+		fillRect(gtx, image.Rectangle{Max: gtx.Constraints.Min}, c)
+		return D{Size: gtx.Constraints.Min}
+	}
+}
+
+func fillRect(gtx C, r image.Rectangle, c color.NRGBA) {
+	paint.FillShape(gtx.Ops, c, clip.Rect(r).Op())
+}
+
+func fixedWidth(gtx C, width unit.Dp, w layout.Widget) D {
+	gtx.Constraints.Min.X = gtx.Dp(width)
+	gtx.Constraints.Max.X = gtx.Dp(width)
+	return w(gtx)
+}
+
+// panel lays out a header row above a body that takes the remaining space.
+// The header of the focused panel is underlined.
+func panel(gtx C, focused bool, header, body layout.Widget) D {
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return layout.Background{}.Layout(gtx,
+				func(gtx C) D {
+					size := gtx.Constraints.Min
+					fillRect(gtx, image.Rectangle{Max: size}, colPanelHead)
+					if focused {
+						fillRect(gtx, image.Rect(0, size.Y-gtx.Dp(2), size.X, size.Y), colAccent)
+					}
+					return D{Size: size}
+				},
+				func(gtx C) D {
+					return layout.Inset{Left: 8, Right: 8, Top: 4, Bottom: 4}.Layout(gtx, header)
+				})
+		}),
+		layout.Flexed(1, body),
+	)
+}
+
+// toggle draws a two-segment switch. It reports the segment that was
+// clicked, or -1.
+func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, labels [2]string, active int) (D, int) {
+	clicked := -1
+	for i := range clicks {
+		if clicks[i].Clicked(gtx) {
+			clicked = i
+		}
+	}
+	segment := func(i int) layout.FlexChild {
+		return layout.Rigid(func(gtx C) D {
+			return clicks[i].Layout(gtx, func(gtx C) D {
+				bg, fg := colBg, colDim
+				if i == active {
+					bg, fg = colSelected, rgb(0xffffff)
+				}
+				return layout.Background{}.Layout(gtx, fill(bg), func(gtx C) D {
+					return layout.Inset{Left: 8, Right: 8, Top: 1, Bottom: 1}.Layout(gtx, a.label(labels[i], fg).Layout)
+				})
+			})
+		})
+	}
+	return layout.Flex{}.Layout(gtx, segment(0), segment(1)), clicked
+}
+
+// scrollIntoView adjusts a list so that item i is visible.
+func scrollIntoView(l *widget.List, i int) {
+	p := &l.Position
+	switch {
+	case i <= p.First:
+		p.First, p.Offset = i, 0
+	case p.Count > 2 && i >= p.First+p.Count-2:
+		p.First, p.Offset = i-p.Count+3, 0
+	default:
+		return
+	}
+	p.BeforeEnd = true
+}

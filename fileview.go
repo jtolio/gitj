@@ -1,0 +1,606 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"path"
+	"strconv"
+	"unicode/utf8"
+
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+
+	"gitj/internal/diff"
+)
+
+const (
+	// foldContext is the number of unchanged lines kept around a change.
+	foldContext = 3
+	// minFold is the smallest run of lines worth hiding.
+	minFold = 4
+	// maxLineBytes is the longest prefix of a line that is drawn.
+	maxLineBytes = 4000
+)
+
+type filePanel struct {
+	path, title string
+	notice      string // shown in place of content
+	pending     bool   // the diff of this file is still being computed
+
+	old, new     []string
+	oldHL, newHL [][]span
+	rows         []diff.Row
+	// plain is set when no row is a change, so one column shows the file.
+	plain          bool
+	added, removed int
+	digits         int // width of a line number column in characters
+	// chips label the first line of each moved block, by row and side.
+	chips [2]map[int]moveChip
+
+	split    bool         // side by side instead of combined
+	expanded map[int]bool // folds the user opened, by first hidden row
+	vrows    []vrow
+
+	toggle  [2]widget.Clickable
+	list    widget.List
+	scrollX int // horizontal scroll in characters
+	clicks  map[int]*widget.Clickable
+	nav     int // list row that the last jump to a change went to
+
+	// The lines from targetLo up to targetHi on one side are marked as the
+	// destination of the last jump to the other end of a move.
+	targetNew          bool
+	targetLo, targetHi int
+}
+
+// vrow is one row of the list. It shows a fold, or the old side of one
+// diff row, the new side of another, or both.
+type vrow struct {
+	old, new int // indices into rows, -1 for none
+	fold     int // number of hidden rows starting at row old, or 0
+}
+
+type moveChip struct {
+	text string
+	move diff.Move
+	n    int // lines in the moved block
+}
+
+const (
+	sideOld = 0
+	sideNew = 1
+)
+
+// openFile shows a file of the current review: its diff when the review
+// changed it, otherwise its content.
+func (a *App) openFile(name string) {
+	f := &a.file
+	if f.path != name {
+		f.list.Position = layout.Position{}
+		f.scrollX = 0
+	}
+	*f = filePanel{path: name, title: name, split: f.split, toggle: f.toggle, list: f.list, scrollX: f.scrollX,
+		expanded: map[int]bool{}}
+	if name == "" || a.rev == nil {
+		return
+	}
+	if i, ok := a.rev.changeIdx[name]; ok {
+		c := a.rev.changes[i]
+		if c.OldPath != c.Path {
+			f.title = c.OldPath + " → " + c.Path
+		}
+		if a.rev.diffs == nil {
+			f.pending, f.notice = true, "computing diff…"
+			return
+		}
+		d := a.rev.diffs[i]
+		f.notice = d.notice
+		f.old, f.new, f.rows, f.added, f.removed = d.Old, d.New, d.Rows, d.Added, d.Removed
+		f.oldHL, f.newHL = highlight(c.OldPath, f.old), highlight(c.Path, f.new)
+		f.chips = moveChips(a.rev, i, f.rows)
+	} else {
+		content, err := a.repo.Content(a.rev.files[name])
+		if err != nil {
+			f.notice = err.Error()
+		} else {
+			f.notice = content.Notice
+		}
+		f.new = diff.Lines(content.Text)
+		f.old, f.newHL = f.new, highlight(name, f.new)
+		f.oldHL = f.newHL
+		f.rows = make([]diff.Row, len(f.new))
+		for i := range f.rows {
+			f.rows[i] = diff.Row{Old: i, New: i}
+		}
+	}
+	f.digits = max(len(strconv.Itoa(max(len(f.old), len(f.new)))), 3)
+	f.rebuild()
+}
+
+// moveChips labels the first line of every moved block in the rows of
+// change number self. The result is keyed by side and then by row.
+func moveChips(rev *review, self int, rows []diff.Row) [2]map[int]moveChip {
+	chips := [2]map[int]moveChip{{}, {}}
+	start := [2]int{-1, -1} // row of the block being extended on each side
+	for i, r := range rows {
+		for side, mv := range [2]*diff.Move{r.MovedTo, r.MovedFrom} {
+			if side == sideOld && r.Old < 0 || side == sideNew && r.New < 0 {
+				continue
+			}
+			if mv == nil {
+				start[side] = -1
+				continue
+			}
+			if at := start[side]; at >= 0 {
+				if c := chips[side][at]; c.move.File == mv.File && c.move.Line+c.n == mv.Line {
+					c.n++
+					chips[side][at] = c
+					continue
+				}
+			}
+			where := fmt.Sprintf("line %d", mv.Line+1)
+			if mv.File != self {
+				name := rev.changes[mv.File].Path
+				if side == sideNew {
+					name = rev.changes[mv.File].OldPath
+				}
+				where = fmt.Sprintf("%s:%d", path.Base(name), mv.Line+1)
+			}
+			text := "moved to " + where
+			if side == sideNew {
+				text = "moved from " + where
+			}
+			start[side] = i
+			chips[side][i] = moveChip{text, *mv, 1}
+		}
+	}
+	return chips
+}
+
+// rebuild computes the list rows from the diff rows, the view mode and the
+// opened folds.
+func (f *filePanel) rebuild() {
+	f.vrows = f.vrows[:0]
+	f.clicks = map[int]*widget.Clickable{}
+	f.plain = true
+	for _, r := range f.rows {
+		if r.Kind != diff.Context {
+			f.plain = false
+			break
+		}
+	}
+	rows := f.rows
+	for i := 0; i < len(rows); {
+		j := i
+		if rows[i].Kind == diff.Context {
+			for j < len(rows) && rows[j].Kind == diff.Context {
+				j++
+			}
+			lo, hi := i, j
+			if i > 0 {
+				lo += foldContext
+			}
+			if j < len(rows) {
+				hi -= foldContext
+			}
+			if f.plain || hi-lo < minFold || f.expanded[lo] {
+				lo, hi = j, j
+			}
+			for k := i; k < j; k++ {
+				if k == lo {
+					f.vrows = append(f.vrows, vrow{old: lo, new: lo, fold: hi - lo})
+					k = hi - 1
+					continue
+				}
+				f.vrows = append(f.vrows, vrow{old: k, new: k})
+			}
+			i = j
+			continue
+		}
+		for j < len(rows) && rows[j].Kind != diff.Context {
+			j++
+		}
+		if f.split {
+			// Deletions and insertions between edited lines share rows.
+			var dels, ins []int
+			flush := func() {
+				for k := range max(len(dels), len(ins)) {
+					v := vrow{old: -1, new: -1}
+					if k < len(dels) {
+						v.old = dels[k]
+					}
+					if k < len(ins) {
+						v.new = ins[k]
+					}
+					f.vrows = append(f.vrows, v)
+				}
+				dels, ins = dels[:0], ins[:0]
+			}
+			for k := i; k < j; k++ {
+				switch rows[k].Kind {
+				case diff.Delete:
+					dels = append(dels, k)
+				case diff.Insert:
+					ins = append(ins, k)
+				default:
+					flush()
+					f.vrows = append(f.vrows, vrow{old: k, new: k})
+				}
+			}
+			flush()
+		} else {
+			for k := i; k < j; k++ {
+				if rows[k].Kind != diff.Insert {
+					f.vrows = append(f.vrows, vrow{old: k, new: -1})
+				}
+			}
+			for k := i; k < j; k++ {
+				if rows[k].Kind != diff.Delete {
+					f.vrows = append(f.vrows, vrow{old: -1, new: k})
+				}
+			}
+		}
+		i = j
+	}
+}
+
+// find returns the list row that shows diff row r on the given side.
+func (f *filePanel) find(r, side int) int {
+	for vi, v := range f.vrows {
+		if v.fold > 0 {
+			if r >= v.old && r < v.old+v.fold {
+				return vi
+			}
+		} else if side == sideOld && v.old == r || side == sideNew && v.new == r {
+			return vi
+		}
+	}
+	return 0
+}
+
+// top returns the diff row and side shown at the top of the list.
+func (f *filePanel) top() (row, side int) {
+	if i := f.list.Position.First; i < len(f.vrows) {
+		if v := f.vrows[i]; v.old >= 0 {
+			return v.old, sideOld
+		} else {
+			return v.new, sideNew
+		}
+	}
+	return 0, sideOld
+}
+
+func (f *filePanel) scrollTo(vi int) {
+	f.list.ScrollTo(max(vi, 0))
+}
+
+func (f *filePanel) setSplit(split bool) {
+	row, side := f.top()
+	f.split = split
+	f.rebuild()
+	f.scrollTo(f.find(row, side))
+}
+
+func (f *filePanel) isChange(vi int) bool {
+	v := f.vrows[vi]
+	return v.fold == 0 && (v.old < 0 || v.new < 0 || f.rows[v.old].Kind != diff.Context)
+}
+
+// nextChange scrolls to the next or previous block of changed lines.
+func (f *filePanel) nextChange(dir int) {
+	p := f.list.Position
+	from := f.nav
+	if from < p.First || from >= p.First+p.Count {
+		from = p.First
+	}
+	for vi := from + dir; vi >= 0 && vi < len(f.vrows); vi += dir {
+		if f.isChange(vi) && (vi == 0 || !f.isChange(vi-1)) {
+			f.nav = vi
+			f.scrollTo(vi - foldContext)
+			return
+		}
+	}
+}
+
+func (f *filePanel) key(name key.Name) {
+	page := max(f.list.Position.Count-2, 1)
+	switch name {
+	case key.NameLeftArrow, "H":
+		f.scrollX = max(f.scrollX-8, 0)
+	case key.NameRightArrow, "L":
+		f.scrollX += 8
+	case key.NameHome:
+		f.scrollTo(0)
+	case key.NameEnd:
+		f.scrollTo(len(f.vrows) - 1)
+	default:
+		if delta, ok := motion(name, page); ok {
+			if delta == 1 || delta == -1 {
+				delta *= 3
+			}
+			f.list.ScrollBy(float32(delta))
+		}
+	}
+}
+
+// jump opens the other end of a moved block and marks it.
+func (a *App) jump(c moveChip, fromSide int) {
+	f := &a.file
+	if name := a.rev.changes[c.move.File].Path; name != f.path {
+		a.openFile(name)
+		a.tree.reveal(name)
+	}
+	side := 1 - fromSide
+	f.targetNew, f.targetLo, f.targetHi = side == sideNew, c.move.Line, c.move.Line+c.n
+	for i, r := range f.rows {
+		if side == sideNew && r.New == c.move.Line || side == sideOld && r.Old == c.move.Line {
+			f.scrollTo(f.find(i, side) - foldContext)
+			break
+		}
+	}
+}
+
+// Keys of filePanel.clicks: the list row times 4 plus one of these.
+const (
+	clickFold = iota
+	clickChipOld
+	clickChipNew
+)
+
+func (f *filePanel) click(vi, kind int) *widget.Clickable {
+	k := vi*4 + kind
+	c := f.clicks[k]
+	if c == nil {
+		c = new(widget.Clickable)
+		f.clicks[k] = c
+	}
+	return c
+}
+
+func (a *App) layoutFile(gtx C) D {
+	f := &a.file
+	for k, c := range f.clicks {
+		if !c.Clicked(gtx) {
+			continue
+		}
+		a.focus = panelFile
+		v := f.vrows[k/4]
+		switch k % 4 {
+		case clickFold:
+			row, side := f.top()
+			f.expanded[v.old] = true
+			f.rebuild()
+			f.scrollTo(f.find(row, side))
+		case clickChipOld:
+			a.jump(f.chips[sideOld][v.old], sideOld)
+		case clickChipNew:
+			a.jump(f.chips[sideNew][v.new], sideNew)
+		}
+		break // the click changed the rows that the other keys refer to
+	}
+	return panel(gtx, a.focus == panelFile,
+		func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+				layout.Flexed(1, a.code(f.title, colFg).Layout),
+				layout.Rigid(func(gtx C) D {
+					if f.added+f.removed == 0 {
+						return D{}
+					}
+					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{}.Layout(gtx,
+							layout.Rigid(a.code(fmt.Sprintf("+%d ", f.added), colAdded).Layout),
+							layout.Rigid(a.code(fmt.Sprintf("-%d", f.removed), colDeleted).Layout))
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
+					active := 0
+					if f.split {
+						active = 1
+					}
+					d, clicked := a.toggle(gtx, &f.toggle, [2]string{"Combined", "Side by side"}, active)
+					if clicked >= 0 && (clicked == 1) != f.split {
+						f.setSplit(clicked == 1)
+					}
+					return d
+				}),
+			)
+		},
+		func(gtx C) D {
+			message := f.notice
+			if f.path == "" {
+				message = "Select a file in the tree."
+			}
+			if message != "" {
+				return layout.Center.Layout(gtx, a.label(message, colDim).Layout)
+			}
+			return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
+		},
+	)
+}
+
+func (a *App) fileRow(gtx C, vi int) D {
+	f := &a.file
+	v := f.vrows[vi]
+	size := image.Pt(gtx.Constraints.Max.X, a.cell.height)
+	gtx.Constraints = layout.Exact(size)
+	switch {
+	case v.fold > 0:
+		return f.click(vi, clickFold).Layout(gtx, func(gtx C) D {
+			fillRect(gtx, image.Rectangle{Max: size}, colRowFold)
+			text := fmt.Sprintf("⋯ %d unchanged lines ⋯", v.fold)
+			return layout.Center.Layout(gtx, a.label(text, colDim).Layout)
+		})
+	case f.plain:
+		a.drawLine(gtx, vi, size.X, a.lineSpec(v.new, sideNew, 1))
+	case f.split:
+		half := size.X / 2
+		a.drawLine(gtx, vi, half, a.lineSpec(v.old, sideOld, 1))
+		fillRect(gtx, image.Rect(half, 0, half+1, size.Y), colHandle)
+		defer op.Offset(image.Pt(half+1, 0)).Push(gtx.Ops).Pop()
+		a.drawLine(gtx, vi, size.X-half-1, a.lineSpec(v.new, sideNew, 1))
+	case v.old >= 0 && v.new >= 0:
+		s := a.lineSpec(v.new, sideNew, 2)
+		s.nums = [2]int{f.rows[v.old].Old + 1, s.nums[0]}
+		a.drawLine(gtx, vi, size.X, s)
+	case v.old >= 0:
+		s := a.lineSpec(v.old, sideOld, 2)
+		s.sign = "-"
+		a.drawLine(gtx, vi, size.X, s)
+	default:
+		s := a.lineSpec(v.new, sideNew, 2)
+		s.nums, s.sign = [2]int{0, s.nums[0]}, "+"
+		a.drawLine(gtx, vi, size.X, s)
+	}
+	return D{Size: size}
+}
+
+// lineSpec describes one side of a diff row for drawLine.
+type lineSpec struct {
+	absent bool   // the row has no line on this side
+	cols   int    // number of line number columns
+	nums   [2]int // line numbers counted from 1, 0 for none
+	sign   string
+	text   string
+	hl     []span
+	bg     color.NRGBA
+	marks  []diff.Mark
+	markBg color.NRGBA
+	chip   *moveChip
+	side   int
+	target bool
+}
+
+func (a *App) lineSpec(row, side, cols int) lineSpec {
+	f := &a.file
+	s := lineSpec{cols: cols, side: side}
+	if row < 0 {
+		s.absent, s.bg = true, colRowAbsent
+		return s
+	}
+	r := f.rows[row]
+	line, lines, hl := r.Old, f.old, f.oldHL
+	moved := r.MovedTo != nil
+	if side == sideNew {
+		line, lines, hl = r.New, f.new, f.newHL
+		moved = r.MovedFrom != nil
+	}
+	s.nums[0], s.text = line+1, lines[line]
+	if hl != nil {
+		s.hl = hl[line]
+	}
+	switch {
+	case moved:
+		s.bg = colRowMoved
+	case r.Kind == diff.Delete:
+		s.bg = colRowRemoved
+	case r.Kind == diff.Insert:
+		s.bg = colRowAdded
+	case r.Kind == diff.Change && side == sideOld:
+		s.bg, s.marks, s.markBg = colRowEditOld, r.OldMarks, colMarkRemoved
+	case r.Kind == diff.Change:
+		s.bg, s.marks, s.markBg = colRowEditNew, r.NewMarks, colMarkAdded
+	}
+	if c, ok := f.chips[side][row]; ok {
+		s.chip = &c
+	}
+	s.target = r.Kind != diff.Context && f.targetNew == (side == sideNew) && line >= f.targetLo && line < f.targetHi
+	return s
+}
+
+// drawLine draws line numbers and one line of code in a row of the given
+// width, starting at the current offset.
+func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
+	f := &a.file
+	adv, h := a.cell.advance, a.cell.height
+	defer clip.Rect{Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
+	if s.bg.A != 0 {
+		fillRect(gtx, image.Rect(0, 0, width, h), s.bg)
+	}
+	if s.absent {
+		return
+	}
+	if s.target {
+		fillRect(gtx, image.Rect(0, 0, gtx.Dp(3), h), colAccent)
+	}
+	x := float32(gtx.Dp(6))
+	for _, n := range s.nums[:s.cols] {
+		if n > 0 {
+			str := strconv.Itoa(n)
+			a.drawText(gtx, x+float32(f.digits-len(str))*adv, str, colGutter)
+		}
+		x += float32(f.digits+1) * adv
+	}
+	if s.cols > 1 {
+		a.drawText(gtx, x, s.sign, colGutter)
+		x += 2 * adv
+	}
+
+	text := s.text
+	if len(text) > maxLineBytes {
+		cut := maxLineBytes
+		for !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
+	ascii := utf8.RuneCountInString(text) == len(text)
+	col := func(offset int) float32 {
+		offset = min(offset, len(text))
+		if !ascii {
+			offset = utf8.RuneCountInString(text[:offset])
+		}
+		return float32(offset) * adv
+	}
+	codeX := int(x)
+	visible := float32(width-codeX) + float32(f.scrollX)*adv
+	func() {
+		defer clip.Rect{Min: image.Pt(codeX, 0), Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
+		defer op.Offset(image.Pt(codeX-int(float32(f.scrollX)*adv), 0)).Push(gtx.Ops).Pop()
+		for _, m := range s.marks {
+			fillRect(gtx, image.Rect(int(col(m.Start)), 0, int(col(m.End)), h), s.markBg)
+		}
+		if s.hl == nil {
+			a.drawText(gtx, 0, text, colFg)
+			return
+		}
+		for _, sp := range s.hl {
+			if sp.start >= len(text) || col(sp.start) > visible {
+				break
+			}
+			a.drawText(gtx, col(sp.start), text[sp.start:min(sp.end, len(text))], sp.col)
+		}
+	}()
+
+	if s.chip != nil {
+		kind := clickChipOld
+		if s.side == sideNew {
+			kind = clickChipNew
+		}
+		m := op.Record(gtx.Ops)
+		d := f.click(vi, kind).Layout(unbounded(gtx), func(gtx C) D {
+			return layout.Background{}.Layout(gtx, fill(colMoveChip), func(gtx C) D {
+				l := a.label(s.chip.text, rgb(0xffffff))
+				l.TextSize = a.th.TextSize * 0.85
+				return layout.Inset{Left: 6, Right: 6}.Layout(gtx, l.Layout)
+			})
+		})
+		call := m.Stop()
+		defer op.Offset(image.Pt(width-d.Size.X-gtx.Dp(14), (h-d.Size.Y)/2)).Push(gtx.Ops).Pop()
+		call.Add(gtx.Ops)
+	}
+}
+
+// drawText draws code text at a horizontal offset.
+func (a *App) drawText(gtx C, x float32, s string, c color.NRGBA) {
+	if s == "" {
+		return
+	}
+	defer op.Offset(image.Pt(int(math.Round(float64(x))), 0)).Push(gtx.Ops).Pop()
+	a.code(s, c).Layout(unbounded(gtx))
+}

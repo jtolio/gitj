@@ -1,0 +1,4 @@
+/.toolchain/
+/gitj
+/mockups/*/app
+/mockups/*/target/

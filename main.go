@@ -1,0 +1,358 @@
+// Command gitj is a code review tool. It shows a Git history to select a
+// range of commits from, the repository tree, and each file with the
+// changes that the selected commits made to it.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"image"
+	"os"
+
+	"gioui.org/app"
+	"gioui.org/font"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/paint"
+	"gioui.org/widget/material"
+	"gioui.org/x/component"
+
+	"gitj/internal/diff"
+	"gitj/internal/repo"
+)
+
+type panelID int
+
+const (
+	panelHistory panelID = iota
+	panelTree
+	panelFile
+	panelCount
+)
+
+// App holds all state. Each panel has its own file.
+type App struct {
+	win  *app.Window
+	th   *material.Theme
+	mono font.Font
+	cell cellMetrics
+
+	repo  *repo.Repo
+	limit int
+	all   bool
+
+	// apply carries results from background work to the frame loop.
+	apply chan func()
+	// gen counts reviews started, so that results of a superseded review
+	// are dropped.
+	gen int
+	err error
+
+	focus          panelID
+	vsplit, hsplit component.Resize
+
+	history historyPanel
+	tree    treePanel
+	file    filePanel
+	rev     *review
+}
+
+// review is the comparison that the selected commits define.
+type review struct {
+	from, to  repo.Hash
+	files     map[string]repo.File // every file in the tree of to
+	changes   []repo.Change        // sorted by path
+	changeIdx map[string]int
+	// diffs is parallel to changes. It is nil until the diffs are computed.
+	diffs []*fileDiff
+}
+
+// fileDiff is the diff of one changed file, or the reason it has none.
+type fileDiff struct {
+	diff.File
+	notice string
+}
+
+func newApp(w *app.Window, r *repo.Repo, limit int, all bool) (*App, error) {
+	a := &App{
+		win:    w,
+		repo:   r,
+		limit:  limit,
+		all:    all,
+		apply:  make(chan func(), 16),
+		vsplit: component.Resize{Axis: layout.Vertical, Ratio: 0.3},
+		hsplit: component.Resize{Axis: layout.Horizontal, Ratio: 0.19},
+	}
+	a.th, a.mono = newTheme()
+	a.history.list.Axis = layout.Vertical
+	a.tree.list.Axis = layout.Vertical
+	a.file.list.Axis = layout.Vertical
+	a.file.split = true
+	a.tree.userOpen = map[string]bool{}
+	if err := a.loadHistory(); err != nil {
+		return nil, err
+	}
+	a.startReview()
+	return a, nil
+}
+
+// startReview loads, in the background, the tree and the changes for the
+// current commit selection. With no selection it shows the tree at HEAD.
+func (a *App) startReview() {
+	h := &a.history
+	rev := &review{from: h.hist.Head, to: h.hist.Head}
+	if len(h.sel) > 0 {
+		rev.to = h.hist.Commits[h.sel[0]].Hash
+		rev.from = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent
+	}
+	a.gen++
+	gen := a.gen
+	post := func(f func()) {
+		a.apply <- func() {
+			if a.gen == gen {
+				f()
+			}
+		}
+		a.win.Invalidate()
+	}
+	go func() {
+		files, err := a.repo.Files(rev.to)
+		if err == nil && rev.from != rev.to {
+			rev.changes, err = a.repo.Changes(rev.from, rev.to)
+		}
+		if err != nil {
+			post(func() { a.err = err })
+			return
+		}
+		rev.files = make(map[string]repo.File, len(files))
+		for _, f := range files {
+			rev.files[f.Path] = f
+		}
+		rev.changeIdx = make(map[string]int, len(rev.changes))
+		for i, c := range rev.changes {
+			rev.changeIdx[c.Path] = i
+		}
+		post(func() { a.setReview(rev) })
+		if len(rev.changes) == 0 {
+			return
+		}
+		diffs := computeDiffs(a.repo, rev.changes)
+		post(func() {
+			rev.diffs = diffs
+			if a.file.pending {
+				a.openFile(a.file.path)
+			}
+		})
+	}()
+}
+
+// computeDiffs loads both versions of every changed file and diffs them
+// together, so that moves between files are found.
+func computeDiffs(r *repo.Repo, changes []repo.Change) []*fileDiff {
+	diffs := make([]*fileDiff, len(changes))
+	files := make([]*diff.File, len(changes))
+	for i, c := range changes {
+		d := &fileDiff{}
+		old, err := r.Content(c.Old)
+		new, err2 := r.Content(c.New)
+		switch {
+		case err != nil:
+			d.notice = err.Error()
+		case err2 != nil:
+			d.notice = err2.Error()
+		case new.Notice != "":
+			d.notice = new.Notice
+		case old.Notice != "":
+			d.notice = old.Notice
+		default:
+			d.Old, d.New = diff.Lines(old.Text), diff.Lines(new.Text)
+		}
+		diffs[i], files[i] = d, &d.File
+	}
+	diff.Files(files)
+	return diffs
+}
+
+func (a *App) setReview(rev *review) {
+	a.rev, a.err = rev, nil
+	a.tree.build(rev)
+	path := a.file.path
+	_, isFile := rev.files[path]
+	_, isChange := rev.changeIdx[path]
+	switch {
+	case isChange, isFile && len(rev.changes) == 0:
+	case len(rev.changes) > 0:
+		path = rev.changes[0].Path
+	case !isFile:
+		path = ""
+	}
+	a.openFile(path)
+	a.tree.reveal(path)
+}
+
+func (a *App) Layout(gtx C) D {
+	for more := true; more; {
+		select {
+		case f := <-a.apply:
+			f()
+		default:
+			more = false
+		}
+	}
+	a.measure(gtx)
+	a.handleKeys(gtx)
+	paint.Fill(gtx.Ops, colBg)
+	return a.vsplit.Layout(gtx,
+		a.layoutHistory,
+		func(gtx C) D {
+			return a.hsplit.Layout(gtx, a.layoutTree, a.layoutFile, func(gtx C) D {
+				return fill(colHandle)(sized(gtx, image.Pt(gtx.Dp(4), gtx.Constraints.Max.Y)))
+			})
+		},
+		func(gtx C) D {
+			return fill(colHandle)(sized(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(4))))
+		},
+	)
+}
+
+// sized returns gtx constrained to exactly the given size.
+func sized(gtx C, size image.Point) C {
+	gtx.Constraints = layout.Exact(size)
+	return gtx
+}
+
+func (a *App) handleKeys(gtx C) {
+	for {
+		ev, ok := gtx.Event(
+			key.Filter{Name: key.NameTab, Optional: key.ModShift},
+			key.Filter{Optional: key.ModShift},
+		)
+		if !ok {
+			break
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press {
+			a.key(e.Name, e.Modifiers.Contain(key.ModShift))
+		}
+	}
+}
+
+func (a *App) key(name key.Name, shift bool) {
+	switch name {
+	case key.NameTab:
+		step := panelID(1)
+		if shift {
+			step = panelCount - 1
+		}
+		a.focus = (a.focus + step) % panelCount
+	case "V":
+		a.file.setSplit(!a.file.split)
+	case "C":
+		a.tree.setChangedOnly(!a.tree.changedOnly)
+	case "N":
+		a.file.nextChange(1)
+	case "P":
+		a.file.nextChange(-1)
+	case "]":
+		a.nextChangedFile(1)
+	case "[":
+		a.nextChangedFile(-1)
+	case key.NameEscape:
+		a.selectCommits(nil, -1)
+	default:
+		switch a.focus {
+		case panelHistory:
+			a.historyKey(name, shift)
+		case panelTree:
+			a.treeKey(name)
+		case panelFile:
+			a.file.key(name)
+		}
+	}
+}
+
+// motion converts a navigation key to a number of rows to move by, given
+// the number of rows in a page. Home and End yield a move past any list.
+func motion(name key.Name, page int) (delta int, ok bool) {
+	switch name {
+	case key.NameUpArrow, "K":
+		return -1, true
+	case key.NameDownArrow, "J":
+		return 1, true
+	case key.NamePageUp:
+		return -page, true
+	case key.NamePageDown, key.NameSpace:
+		return page, true
+	case key.NameHome:
+		return -1 << 30, true
+	case key.NameEnd:
+		return 1 << 30, true
+	}
+	return 0, false
+}
+
+// nextChangedFile opens the changed file after or before the open one.
+func (a *App) nextChangedFile(step int) {
+	if a.rev == nil || len(a.rev.changes) == 0 {
+		return
+	}
+	i, ok := a.rev.changeIdx[a.file.path]
+	switch {
+	case ok:
+		i += step
+	case step < 0:
+		i = len(a.rev.changes) - 1
+	}
+	if i < 0 || i >= len(a.rev.changes) {
+		return
+	}
+	a.openFile(a.rev.changes[i].Path)
+	a.tree.reveal(a.file.path)
+}
+
+func main() {
+	limit := flag.Int("n", 1000, "number of commits to load")
+	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: gitj [flags] [repository path]\n")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	path := "."
+	if flag.NArg() > 0 {
+		path = flag.Arg(0)
+	}
+	r, err := repo.Open(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gitj:", err)
+		os.Exit(1)
+	}
+	go func() {
+		w := new(app.Window)
+		w.Option(app.Title("gitj"), app.Size(1600, 1000))
+		a, err := newApp(w, r, *limit, *all)
+		if err == nil {
+			err = a.run()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gitj:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}()
+	app.Main()
+}
+
+func (a *App) run() error {
+	var ops op.Ops
+	for {
+		switch e := a.win.Event().(type) {
+		case app.DestroyEvent:
+			return e.Err
+		case app.FrameEvent:
+			gtx := app.NewContext(&ops, e)
+			a.Layout(gtx)
+			e.Frame(gtx.Ops)
+		}
+	}
+}

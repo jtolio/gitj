@@ -1,0 +1,416 @@
+// Package repo reads commit history, trees and file contents from a Git
+// repository.
+package repo
+
+import (
+	"bytes"
+	"container/heap"
+	"context"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
+)
+
+// MaxBlobSize is the largest file the app loads for display.
+const MaxBlobSize = 4 << 20
+
+type Hash = plumbing.Hash
+
+type RefKind int
+
+const (
+	RefHead RefKind = iota
+	RefBranch
+	RefRemote
+	RefTag
+)
+
+type Ref struct {
+	Name string
+	Kind RefKind
+}
+
+type Commit struct {
+	Hash Hash
+	// Parents holds the row of each parent in the loaded history, or -1
+	// for a parent beyond the load limit.
+	Parents []int
+	// FirstParent is the hash of the first parent, or the zero hash for a
+	// root commit. It is set even when that parent is not loaded.
+	FirstParent Hash
+	Subject     string
+	Author      string
+	When        time.Time
+	Refs        []Ref
+}
+
+// History is a commit list in display order, children before parents.
+type History struct {
+	Commits []*Commit
+	// Head is the commit that HEAD points at.
+	Head Hash
+	// Mainline is the row of the commit whose first-parent chain is the
+	// mainline, or -1.
+	Mainline int
+	// Truncated reports that older commits exist beyond the load limit.
+	Truncated bool
+}
+
+// Repo is safe for use by several goroutines. Calls run one at a time.
+type Repo struct {
+	mu sync.Mutex
+	r  *git.Repository
+}
+
+func Open(path string) (*Repo, error) {
+	// Opening the path itself covers bare repositories, which the search
+	// through parent directories does not.
+	r, err := git.PlainOpen(path)
+	if err != nil {
+		r, err = git.PlainOpenWithOptions(path, &git.PlainOpenOptions{DetectDotGit: true})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return &Repo{r: r}, nil
+}
+
+// Log loads the limit most recent commits reachable from HEAD and the
+// mainline branch (main or master), or from every ref when all is set.
+func (r *Repo) Log(limit int, all bool) (*History, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	refs := map[Hash][]Ref{}
+	var tips []Hash
+	mainline := plumbing.ZeroHash
+
+	head, err := r.r.Head()
+	if err != nil {
+		return nil, fmt.Errorf("read HEAD: %w", err)
+	}
+	refs[head.Hash()] = append(refs[head.Hash()], Ref{"HEAD", RefHead})
+	tips = append(tips, head.Hash())
+	mainline = head.Hash()
+
+	iter, err := r.r.References()
+	if err != nil {
+		return nil, err
+	}
+	branches := map[string]Hash{}
+	err = iter.ForEach(func(ref *plumbing.Reference) error {
+		if ref.Type() != plumbing.HashReference {
+			return nil
+		}
+		name := ref.Name()
+		var kind RefKind
+		switch {
+		case name.IsBranch():
+			kind = RefBranch
+		case name.IsRemote():
+			kind = RefRemote
+		case name.IsTag():
+			kind = RefTag
+		default:
+			return nil
+		}
+		h := r.peel(ref.Hash())
+		if h.IsZero() {
+			return nil
+		}
+		refs[h] = append(refs[h], Ref{name.Short(), kind})
+		if kind == RefBranch {
+			branches[name.Short()] = h
+		}
+		if all {
+			tips = append(tips, h)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"master", "main"} {
+		if h, ok := branches[name]; ok {
+			mainline = h
+		}
+	}
+	tips = append(tips, mainline)
+
+	// Take the most recent commits by committer date.
+	loaded := map[Hash]*object.Commit{}
+	queue := &commitHeap{}
+	push := func(h Hash) error {
+		if _, ok := loaded[h]; ok {
+			return nil
+		}
+		c, err := r.r.CommitObject(h)
+		if err != nil {
+			return fmt.Errorf("read commit %s: %w", h, err)
+		}
+		loaded[h] = c
+		heap.Push(queue, c)
+		return nil
+	}
+	for _, h := range tips {
+		if err := push(h); err != nil {
+			return nil, err
+		}
+	}
+	var picked []*object.Commit
+	for queue.Len() > 0 && len(picked) < limit {
+		c := heap.Pop(queue).(*object.Commit)
+		picked = append(picked, c)
+		for _, p := range c.ParentHashes {
+			if err := push(p); err != nil {
+				return nil, err
+			}
+		}
+	}
+	truncated := queue.Len() > 0
+	inSet := make(map[Hash]bool, len(picked))
+	for _, c := range picked {
+		inSet[c.Hash] = true
+	}
+
+	// Order children before parents. Taking the most recently unblocked
+	// commit first keeps each branch contiguous below its merge commit.
+	children := map[Hash]int{}
+	for _, c := range picked {
+		for _, p := range c.ParentHashes {
+			if inSet[p] {
+				children[p]++
+			}
+		}
+	}
+	var stack []*object.Commit
+	for i := len(picked) - 1; i >= 0; i-- {
+		if children[picked[i].Hash] == 0 {
+			stack = append(stack, picked[i])
+		}
+	}
+	hist := &History{Head: head.Hash(), Mainline: -1, Truncated: truncated}
+	row := map[Hash]int{}
+	for len(stack) > 0 {
+		c := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		row[c.Hash] = len(hist.Commits)
+		out := &Commit{
+			Hash:    c.Hash,
+			Subject: subject(c.Message),
+			Author:  c.Author.Name,
+			When:    c.Author.When,
+			Refs:    refs[c.Hash],
+		}
+		if len(c.ParentHashes) > 0 {
+			out.FirstParent = c.ParentHashes[0]
+		}
+		sort.SliceStable(out.Refs, func(i, j int) bool { return out.Refs[i].Kind < out.Refs[j].Kind })
+		hist.Commits = append(hist.Commits, out)
+		for _, p := range c.ParentHashes {
+			if !inSet[p] {
+				continue
+			}
+			if children[p]--; children[p] == 0 {
+				stack = append(stack, loaded[p])
+			}
+		}
+	}
+	for i, c := range hist.Commits {
+		for _, p := range loaded[c.Hash].ParentHashes {
+			if j, ok := row[p]; ok {
+				c.Parents = append(c.Parents, j)
+			} else {
+				c.Parents = append(c.Parents, -1)
+			}
+		}
+		if c.Hash == mainline {
+			hist.Mainline = i
+		}
+	}
+	return hist, nil
+}
+
+// peel resolves an annotated tag to the commit it points at. It returns
+// the zero hash when h does not lead to a commit.
+func (r *Repo) peel(h Hash) Hash {
+	for range 8 {
+		if _, err := r.r.CommitObject(h); err == nil {
+			return h
+		}
+		tag, err := r.r.TagObject(h)
+		if err != nil {
+			return plumbing.ZeroHash
+		}
+		h = tag.Target
+	}
+	return plumbing.ZeroHash
+}
+
+func subject(msg string) string {
+	s, _, _ := strings.Cut(strings.TrimLeft(msg, "\n"), "\n")
+	return strings.TrimSpace(s)
+}
+
+// commitHeap orders commits newest first.
+type commitHeap []*object.Commit
+
+func (h commitHeap) Len() int      { return len(h) }
+func (h commitHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h commitHeap) Less(i, j int) bool {
+	return h[i].Committer.When.After(h[j].Committer.When)
+}
+func (h *commitHeap) Push(x any) { *h = append(*h, x.(*object.Commit)) }
+func (h *commitHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
+}
+
+// File is one entry of a commit's tree.
+type File struct {
+	Path string
+	Blob Hash
+	Mode filemode.FileMode
+}
+
+// Files lists every file in the tree of the given commit, sorted by path.
+func (r *Repo) Files(commit Hash) ([]File, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tree, err := r.tree(commit)
+	if err != nil || tree == nil {
+		return nil, err
+	}
+	var files []File
+	w := object.NewTreeWalker(tree, true, nil)
+	defer w.Close()
+	for {
+		name, e, err := w.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if e.Mode != filemode.Dir {
+			files = append(files, File{name, e.Hash, e.Mode})
+		}
+	}
+	return files, nil
+}
+
+// Change is one file that differs between two commits. Old is zero for an
+// added file and New is zero for a deleted one. A rename has OldPath
+// different from Path.
+type Change struct {
+	Path, OldPath string
+	Old, New      File
+}
+
+// Status returns A, D, R or M.
+func (c Change) Status() byte {
+	switch {
+	case c.Old.Blob.IsZero():
+		return 'A'
+	case c.New.Blob.IsZero():
+		return 'D'
+	case c.OldPath != c.Path:
+		return 'R'
+	}
+	return 'M'
+}
+
+// Changes lists the files that differ between two commits, sorted by path.
+// A zero from hash stands for the empty tree.
+func (r *Repo) Changes(from, to Hash) ([]Change, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, err := r.tree(from)
+	if err != nil {
+		return nil, err
+	}
+	b, err := r.tree(to)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := object.DiffTreeWithOptions(context.Background(), a, b, object.DefaultDiffTreeOptions)
+	if err != nil {
+		return nil, err
+	}
+	changes := make([]Change, 0, len(diff))
+	for _, d := range diff {
+		c := Change{Path: d.To.Name, OldPath: d.From.Name}
+		if d.From.Name != "" {
+			c.Old = File{d.From.Name, d.From.TreeEntry.Hash, d.From.TreeEntry.Mode}
+		}
+		if d.To.Name != "" {
+			c.New = File{d.To.Name, d.To.TreeEntry.Hash, d.To.TreeEntry.Mode}
+		} else {
+			c.Path = d.From.Name
+		}
+		if c.OldPath == "" {
+			c.OldPath = c.Path
+		}
+		changes = append(changes, c)
+	}
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
+	return changes, nil
+}
+
+func (r *Repo) tree(commit Hash) (*object.Tree, error) {
+	if commit.IsZero() {
+		return nil, nil
+	}
+	c, err := r.r.CommitObject(commit)
+	if err != nil {
+		return nil, fmt.Errorf("read commit %s: %w", commit, err)
+	}
+	return c.Tree()
+}
+
+// Content is the text of a file, or the reason it cannot be shown.
+type Content struct {
+	Text   string
+	Notice string // set instead of Text for binary, oversized and non-file entries
+}
+
+// Content loads a file. A zero blob hash yields empty content.
+func (r *Repo) Content(f File) (Content, error) {
+	if f.Blob.IsZero() {
+		return Content{}, nil
+	}
+	if f.Mode == filemode.Submodule {
+		return Content{Notice: "submodule at " + f.Blob.String()}, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	blob, err := r.r.BlobObject(f.Blob)
+	if err != nil {
+		return Content{}, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	if blob.Size > MaxBlobSize {
+		return Content{Notice: fmt.Sprintf("file too large to show (%d bytes)", blob.Size)}, nil
+	}
+	rd, err := blob.Reader()
+	if err != nil {
+		return Content{}, err
+	}
+	defer rd.Close()
+	data, err := io.ReadAll(rd)
+	if err != nil {
+		return Content{}, err
+	}
+	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+		return Content{Notice: fmt.Sprintf("binary file (%d bytes)", len(data))}, nil
+	}
+	return Content{Text: string(data)}, nil
+}
