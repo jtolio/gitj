@@ -55,8 +55,9 @@ type Commit struct {
 // History is a commit list in display order, children before parents.
 type History struct {
 	Commits []*Commit
-	// Head is the commit that HEAD points at.
-	Head Hash
+	// Tip is the commit that the history starts from: the requested
+	// revision, or the commit that HEAD points at.
+	Tip Hash
 	// Mainline is the row of the commit whose first-parent chain is the
 	// mainline, or -1.
 	Mainline int
@@ -83,9 +84,12 @@ func Open(path string) (*Repo, error) {
 	return &Repo{r: r}, nil
 }
 
-// Log loads the limit most recent commits reachable from HEAD and the
-// mainline branch (main or master), or from every ref when all is set.
-func (r *Repo) Log(limit int, all bool) (*History, error) {
+// Log loads the limit most recent commits reachable from a starting point.
+// With an empty rev that is HEAD and the mainline branch (main or master),
+// and the mainline is that branch. Otherwise it is the revision rev, such
+// as a hash or HEAD~10, and the mainline is its first-parent chain. With
+// all set, every ref is a starting point too.
+func (r *Repo) Log(limit int, all bool, rev string) (*History, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	refs := map[Hash][]Ref{}
@@ -97,8 +101,16 @@ func (r *Repo) Log(limit int, all bool) (*History, error) {
 		return nil, fmt.Errorf("read HEAD: %w", err)
 	}
 	refs[head.Hash()] = append(refs[head.Hash()], Ref{"HEAD", RefHead})
-	tips = append(tips, head.Hash())
-	mainline = head.Hash()
+	tip := head.Hash()
+	if rev != "" {
+		h, err := r.r.ResolveRevision(plumbing.Revision(rev))
+		if err != nil {
+			return nil, fmt.Errorf("resolve revision %q: %w", rev, err)
+		}
+		tip = *h
+	}
+	tips = append(tips, tip)
+	mainline = tip
 
 	iter, err := r.r.References()
 	if err != nil {
@@ -138,7 +150,7 @@ func (r *Repo) Log(limit int, all bool) (*History, error) {
 		return nil, err
 	}
 	for _, name := range []string{"master", "main"} {
-		if h, ok := branches[name]; ok {
+		if h, ok := branches[name]; ok && rev == "" {
 			mainline = h
 		}
 	}
@@ -196,7 +208,7 @@ func (r *Repo) Log(limit int, all bool) (*History, error) {
 			stack = append(stack, picked[i])
 		}
 	}
-	hist := &History{Head: head.Hash(), Mainline: -1, Truncated: truncated}
+	hist := &History{Tip: tip, Mainline: -1, Truncated: truncated}
 	row := map[Hash]int{}
 	for len(stack) > 0 {
 		c := stack[len(stack)-1]

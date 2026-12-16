@@ -41,6 +41,8 @@ type App struct {
 	repo  *repo.Repo
 	limit int
 	all   bool
+	// revision is where the history starts, or empty for HEAD.
+	revision string
 
 	// apply carries results from background work to the frame loop.
 	apply chan func()
@@ -74,15 +76,16 @@ type fileDiff struct {
 	notice string
 }
 
-func newApp(w *app.Window, r *repo.Repo, limit int, all bool) (*App, error) {
+func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string) (*App, error) {
 	a := &App{
-		win:    w,
-		repo:   r,
-		limit:  limit,
-		all:    all,
-		apply:  make(chan func(), 16),
-		vsplit: component.Resize{Axis: layout.Vertical, Ratio: 0.3},
-		hsplit: component.Resize{Axis: layout.Horizontal, Ratio: 0.19},
+		win:      w,
+		repo:     r,
+		limit:    limit,
+		all:      all,
+		revision: rev,
+		apply:    make(chan func(), 16),
+		vsplit:   component.Resize{Axis: layout.Vertical, Ratio: 0.3},
+		hsplit:   component.Resize{Axis: layout.Horizontal, Ratio: 0.19},
 	}
 	a.th, a.mono = newTheme()
 	a.history.list.Axis = layout.Vertical
@@ -93,15 +96,20 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool) (*App, error) {
 	if err := a.loadHistory(); err != nil {
 		return nil, err
 	}
+	if rev != "" && a.history.hist.Mainline >= 0 {
+		// A revision named on the command line is the one to review.
+		a.history.setSelection([]int{a.history.hist.Mainline}, a.history.hist.Mainline)
+	}
 	a.startReview()
 	return a, nil
 }
 
 // startReview loads, in the background, the tree and the changes for the
-// current commit selection. With no selection it shows the tree at HEAD.
+// current commit selection. With no selection it shows the tree at the
+// tip of the history.
 func (a *App) startReview() {
 	h := &a.history
-	rev := &review{from: h.hist.Head, to: h.hist.Head}
+	rev := &review{from: h.hist.Tip, to: h.hist.Tip}
 	if len(h.sel) > 0 {
 		rev.to = h.hist.Commits[h.sel[0]].Hash
 		rev.from = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent
@@ -335,14 +343,30 @@ func main() {
 	limit := flag.Int("n", 1000, "number of commits to load")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: gitj [flags] [repository path]\n")
+		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision]
+
+Shows the repository in the current directory, or at the given path. With
+a revision, such as a hash, a branch name or HEAD~10, the history starts
+at that commit and the commit is selected.
+
+`)
 		flag.PrintDefaults()
 		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
 	}
 	flag.Parse()
-	path := "."
-	if flag.NArg() > 0 {
-		path = flag.Arg(0)
+	// An argument that names a directory is the repository. Any other
+	// argument is the revision.
+	path, rev := ".", ""
+	for _, arg := range flag.Args() {
+		if info, err := os.Stat(arg); err == nil && info.IsDir() {
+			path = arg
+		} else {
+			rev = arg
+		}
+	}
+	if flag.NArg() > 2 {
+		flag.Usage()
+		os.Exit(2)
 	}
 	r, err := repo.Open(path)
 	if err != nil {
@@ -352,7 +376,7 @@ func main() {
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("gitj"), app.Size(1600, 1000))
-		a, err := newApp(w, r, *limit, *all)
+		a, err := newApp(w, r, *limit, *all, rev)
 		if err == nil {
 			err = a.run()
 		}

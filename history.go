@@ -49,7 +49,7 @@ type historyPanel struct {
 // loadHistory reads the commit list and lays out its graph. The selection
 // is kept for commits that are still listed.
 func (a *App) loadHistory() error {
-	hist, err := a.repo.Log(a.limit, a.all)
+	hist, err := a.repo.Log(a.limit, a.all, a.revision)
 	if err != nil {
 		return err
 	}

@@ -59,7 +59,7 @@ func TestLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := r.Log(100, true)
+	h, err := r.Log(100, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestLog(t *testing.T) {
 		t.Errorf("t1 = %+v, w1 = %+v, want t1 detached and w1 attached", rows[4], rows[1])
 	}
 
-	h, err = r.Log(100, false)
+	h, err = r.Log(100, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,18 @@ func TestLog(t *testing.T) {
 		t.Errorf("order from HEAD = %q, want %q", got, want)
 	}
 
-	h, err = r.Log(3, false)
+	h, err = r.Log(100, false, "HEAD~1^2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subjects(h); got != "t2 t1 s2 s1" || h.Mainline != 0 || h.Tip != h.Commits[0].Hash {
+		t.Errorf("history of topic tip = %q, mainline %d", got, h.Mainline)
+	}
+	if _, err := r.Log(100, false, "no-such-rev"); err == nil {
+		t.Error("unknown revision did not fail")
+	}
+
+	h, err = r.Log(3, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +134,7 @@ commit change
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := r.Log(10, false)
+	h, err := r.Log(10, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
