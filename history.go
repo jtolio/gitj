@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -28,6 +30,10 @@ import (
 	"github.com/jtolio/gitj/internal/graph"
 	"github.com/jtolio/gitj/internal/repo"
 )
+
+// batch is the number of commits that the history grows by at a time
+// while it loads.
+const batch = 1000
 
 const (
 	laneSpacing unit.Dp = 14
@@ -102,8 +108,8 @@ type historyPanel struct {
 	cursor   int           // commit that the keyboard moves from
 }
 
-// loadHistory reads the commit list and lays out its graph. It keeps the
-// commits that are listed already, and the selection.
+// loadHistory reads the most recent commits and shows them, and starts
+// loading the rest. It keeps the commits that are listed already.
 func (a *App) loadHistory() error {
 	// Besides the commits that the starting point leads to, the history
 	// holds the heads of the versions of the merge request and the commits
@@ -125,15 +131,123 @@ func (a *App) loadHistory() error {
 			}
 		}
 	}
-	hist, err := a.repo.Log(a.limit, a.all, a.revision, extra...)
+	walk, err := a.repo.Walk(a.all, a.revision, extra...)
 	if err != nil {
 		return err
 	}
-	if hist.Warning != nil {
-		fmt.Fprintln(os.Stderr, "gitj: uncommitted changes are not shown:", hist.Warning)
+	hist, err := walk.Load(min(batch, a.limit))
+	if err != nil {
+		return err
 	}
+	l := &loader{walk: walk}
+	a.loader = l
+	a.showHistory(hist)
+	a.loadRest()
+	if a.revision != "" {
+		return nil
+	}
+	// Reading the uncommitted changes can take seconds, so their rows
+	// are added once they are read.
+	a.snapshotting = true
+	go func() {
+		if err := walk.Snapshot(); err != nil {
+			fmt.Fprintln(os.Stderr, "gitj: uncommitted changes are not shown:", err)
+		}
+		a.load(l, 0)
+		a.apply <- func() {
+			if a.loader != l {
+				return
+			}
+			a.snapshotting = false
+			// The review starts with the top row, unless the user has
+			// selected something meanwhile.
+			// A selected row of uncommitted changes is the newest of
+			// the selection, and may hold other changes now.
+			switch h := &a.history; {
+			case a.initial && h.hist.Commits[0].Uncommitted:
+				h.cursor = 0
+				a.selectCommits([]int{0}, 0)
+			case len(h.sel) > 0 && h.hist.Commits[h.sel[0]].Uncommitted:
+				a.startReview()
+			}
+			a.initial = false
+		}
+		a.win.Invalidate()
+	}()
+	return nil
+}
+
+// loader is a history that goroutines load in the background.
+type loader struct {
+	walk *repo.Walk
+	// mu is held while the walk is loaded and latest is set, so that
+	// latest is the newest history.
+	mu sync.Mutex
+	// latest is the history to show next. A frame may take longer than
+	// it takes to load a batch, and then only the last one is shown.
+	latest atomic.Pointer[repo.History]
+	stop   atomic.Bool // another history has replaced this one
+}
+
+// load adds n commits to the history of l and has the frame loop show it.
+// A background goroutine calls it.
+func (a *App) load(l *loader, n int) (*repo.History, error) {
+	l.mu.Lock()
+	hist, err := l.walk.Load(n)
+	if err == nil {
+		l.latest.Store(hist)
+	}
+	l.mu.Unlock()
+	a.apply <- func() {
+		if a.loader != l {
+			l.stop.Store(true)
+			return
+		}
+		if err != nil {
+			a.err = err
+		}
+		if hist := l.latest.Swap(nil); hist != nil {
+			a.showHistory(hist)
+		}
+	}
+	a.win.Invalidate()
+	return hist, err
+}
+
+// loadRest loads the history up to the limit in the background, a batch
+// of commits at a time, and shows what is loaded so far.
+func (a *App) loadRest() {
+	l, limit, n := a.loader, a.limit, len(a.history.hist.Commits)
+	a.loading = a.history.hist.Truncated && n < limit
+	if !a.loading {
+		return
+	}
+	go func() {
+		for more := true; more && !l.stop.Load(); {
+			hist, err := a.load(l, min(batch, limit-n))
+			if err == nil {
+				n = len(hist.Commits)
+			}
+			more = err == nil && hist.Truncated && n < limit
+			a.apply <- func() {
+				if a.loader == l {
+					a.loading = more
+				}
+			}
+		}
+	}()
+}
+
+// showHistory lays out the graph of a history that holds the commits of
+// the one shown before. It keeps the selection, and the scroll position
+// when the list is scrolled.
+func (a *App) showHistory(hist *repo.History) {
 	h := &a.history
 	old := h.hist
+	top := -1
+	if first := h.list.Position.First; first > 0 && first < len(h.display) {
+		top = h.display[first]
+	}
 	rowOf := make(map[repo.Hash]int, len(hist.Commits))
 	// uncommitted finds the row of uncommitted changes by its subject,
 	// which says whether they are staged.
@@ -194,7 +308,9 @@ func (a *App) loadHistory() error {
 	h.cursor = cursor
 	h.setSelection(sel, anchor)
 	h.arrange()
-	return nil
+	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
+		h.list.Position.First = h.pos[top]
+	}
 }
 
 // ancestors flags the row of a commit and every row reachable from it.
@@ -409,6 +525,7 @@ func (h *historyPanel) selectionID() (shown, full string) {
 
 // selectCommits replaces the selection and reviews it.
 func (a *App) selectCommits(sel []int, anchor int) {
+	a.initial = false
 	a.history.setSelection(sel, anchor)
 	a.startReview()
 }
@@ -475,21 +592,19 @@ func (a *App) historyKey(name key.Name, shift bool) {
 
 func (a *App) loadMore() {
 	a.limit *= 2
-	if err := a.loadHistory(); err != nil {
-		a.err = err
-	}
+	a.loadRest()
 }
 
 func (a *App) layoutHistory(gtx C) D {
 	h := &a.history
-	if h.more.Clicked(gtx) {
+	if h.more.Clicked(gtx) && !a.loading {
 		a.loadMore()
 	}
 	h.mr = a.mr
 	extra := h.extraRows(a.mr)
 	count := len(h.display)
 	if h.hist.Truncated {
-		count++
+		count++ // the row that loads more commits, or says that they are loading
 	}
 	// Clicks are collected while the visible rows are laid out and
 	// applied afterwards, because they change what the rows show.
@@ -582,9 +697,13 @@ func (a *App) layoutHistory(gtx C) D {
 						}
 						// What the forge is being asked to do shows beside
 						// the buttons until it is done.
-						if a.status != "" {
+						status := a.status
+						if status == "" && a.snapshotting {
+							status = "Reading uncommitted changes…"
+						}
+						if status != "" {
 							children = append(children, layout.Rigid(func(gtx C) D {
-								return layout.Inset{Left: 12}.Layout(gtx, a.label(a.status, colDraft).Layout)
+								return layout.Inset{Left: 12}.Layout(gtx, a.label(status, colDraft).Layout)
 							}))
 						}
 						return layout.Inset{Left: 16}.Layout(gtx, func(gtx C) D {
@@ -680,9 +799,12 @@ func (a *App) layoutCommits(gtx C, count int, apply *func()) D {
 			}
 			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
 				if k == len(h.display) {
+					inset := layout.Inset{Left: laneSpacing + 18, Top: 4, Bottom: 4}
+					if a.loading {
+						return inset.Layout(gtx, a.label("Loading more commits...", colDim).Layout)
+					}
 					return material.Clickable(gtx, &h.more, func(gtx C) D {
-						l := a.label(fmt.Sprintf("Load %d more commits", a.limit), colAccent)
-						return layout.Inset{Left: laneSpacing + 18, Top: 4, Bottom: 4}.Layout(gtx, l.Layout)
+						return inset.Layout(gtx, a.label(fmt.Sprintf("Load %d more commits", a.limit), colAccent).Layout)
 					})
 				}
 				i := h.display[k]

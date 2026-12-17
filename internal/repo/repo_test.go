@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,19 @@ merge() { n=$((n+1)); GIT_COMMITTER_DATE="2026-01-01T00:00:$(printf %02d $n)Z" g
 		t.Fatalf("script: %v\n%s", err, out)
 	}
 	return dir
+}
+
+// Log loads the limit most recent commits of a history at once, with the
+// uncommitted changes as they are now.
+func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, error) {
+	w, err := r.Walk(all, rev, extra...)
+	if err == nil {
+		err = w.Snapshot()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return w.Load(limit)
 }
 
 func subjects(h *History) string {
@@ -380,8 +394,8 @@ rm other
 	}
 	defer r.Close()
 	h, err := r.Log(2, false, "")
-	if err != nil || h.Warning != nil {
-		t.Fatal(err, h.Warning)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got, want := subjects(h), "Unstaged changes Staged changes two one"; got != want {
 		t.Fatalf("history = %q, want %q", got, want)
@@ -410,6 +424,15 @@ rm other
 	f, _ := r.FileAt(unstaged.Hash, "file")
 	if c, err := r.Content(f); err != nil || c.Text != "one\nstaged\nunstaged\n" {
 		t.Errorf("file with unstaged changes = %q, %v", c.Text, err)
+	}
+
+	// A new walk starts with the changes as they were last read.
+	w, err := r.Walk(false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := w.Load(2); err != nil || subjects(h) != "Unstaged changes Staged changes two one" || h.Mainline != 0 {
+		t.Errorf("history before a snapshot = %q, %v", subjects(h), err)
 	}
 
 	// The same changes are the same commits. Changes that have gone leave
@@ -462,11 +485,74 @@ commit ours
 	// A conflict leaves an index that is not a tree.
 	exec.Command("git", "-C", dir, "merge", "-q", "topic").Run()
 	h, err := r.Log(10, false, "")
-	if err != nil || h.Warning != nil || subjects(h) != "Uncommitted changes ours base" {
-		t.Fatalf("conflicted history = %q, %v, %v", subjects(h), err, h.Warning)
+	if err != nil || subjects(h) != "Uncommitted changes ours base" {
+		t.Fatalf("conflicted history = %q, %v", subjects(h), err)
 	}
 	f, _ := r.FileAt(h.Commits[0].Hash, "file")
 	if c, _ := r.Content(f); !strings.Contains(c.Text, "<<<<<<<") {
 		t.Errorf("conflicted file = %q", c.Text)
+	}
+}
+
+// A history that is loaded in steps ends up as one that is loaded at once.
+func TestWalkInSteps(t *testing.T) {
+	r, err := Open(script(t, branchy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	want, err := r.Log(100, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The oldest commit is asked for by name, so it is there from the start.
+	oldest := want.Commits[len(want.Commits)-1]
+	w, err := r.Walk(true, "", oldest.Hash.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := w.Load(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subjects(h); got != "s4 w1 s1" || !h.Truncated {
+		t.Errorf("first step = %q, truncated %v", got, h.Truncated)
+	}
+	for steps := 1; h.Truncated; steps++ {
+		if h, err = w.Load(2); err != nil || steps > 10 {
+			t.Fatal(err, steps)
+		}
+	}
+	if got := subjects(h); got != subjects(want) {
+		t.Errorf("history in steps = %q, want %q", got, subjects(want))
+	}
+	for i, c := range h.Commits {
+		if fmt.Sprint(c.Parents) != fmt.Sprint(want.Commits[i].Parents) {
+			t.Errorf("parents of %s = %v, want %v", c.Subject, c.Parents, want.Commits[i].Parents)
+		}
+	}
+}
+
+// A packed tag is on the commit that its tag object points at.
+func TestLogWithPackedTags(t *testing.T) {
+	r, err := Open(script(t, branchy+"git tag light HEAD~1\ngit pack-refs --all\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, all := range []bool{false, true} {
+		h, err := r.Log(100, all, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, c := range h.Commits {
+			if c.Subject == "s4" || c.Subject == "M1" {
+				got = append(got, fmt.Sprint(c.Refs))
+			}
+		}
+		if want := "[{HEAD 0} {main 1} {v1 3}] [{light 3}]"; strings.Join(got, " ") != want {
+			t.Errorf("refs with all = %v: %s, want %s", all, got, want)
+		}
 	}
 }

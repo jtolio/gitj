@@ -51,6 +51,12 @@ type App struct {
 	repo  *repo.Repo
 	limit int
 	all   bool
+	// loader is the history that is shown. loading says that more of its
+	// commits are being loaded in the background, and snapshotting that
+	// the uncommitted changes are being read. initial says that the
+	// selection is the one that gitj started with.
+	loader                         *loader
+	loading, snapshotting, initial bool
 	// forge and mr are the merge request under review, or nil.
 	forge  forge.Forge
 	mr     *forge.Review
@@ -174,6 +180,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, tips [
 	case len(a.history.hist.Commits) > 0:
 		// Otherwise the review starts with the commit at the top.
 		a.history.setSelection([]int{0}, 0)
+		a.initial = true
 	}
 	a.startReview()
 	return a, nil
@@ -626,12 +633,6 @@ removes it on exit. In a repository of another project, gitj refuses.
 		}
 		os.Exit(code)
 	}
-	interrupt := make(chan os.Signal, 1)
-	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	go func() {
-		<-interrupt
-		exit(1)
-	}()
 	fail := func(err error) {
 		fmt.Fprintln(os.Stderr, "gitj:", err)
 		exit(1)
@@ -658,6 +659,12 @@ removes it on exit. In a repository of another project, gitj refuses.
 	if err != nil {
 		fail(err)
 	}
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		<-interrupt
+		exit(1)
+	}()
 	takeRef(func(arg string) bool {
 		digits := strings.Trim(arg, "0123456789") == ""
 		return strings.HasPrefix(arg, "!") || digits && !r.Resolves(arg)

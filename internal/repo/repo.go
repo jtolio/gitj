@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,9 +81,6 @@ type History struct {
 	Mainline int
 	// Truncated reports that older commits exist beyond the load limit.
 	Truncated bool
-	// Warning is why the uncommitted changes are missing from the history,
-	// or nil.
-	Warning error
 }
 
 // Repo is safe for use by several goroutines. Calls run one at a time.
@@ -96,8 +94,12 @@ type Repo struct {
 	// directory of the repository.
 	worktree, gitDir, objects string
 	// scratch is a temporary directory for the commits that stand for
-	// uncommitted changes, or empty before the first of them.
-	scratch string
+	// uncommitted changes, or empty before the first of them. snapshot
+	// holds the most recent of these commits, newest first. snapshots is
+	// held while they are written.
+	scratch   string
+	snapshot  []Hash
+	snapshots sync.Mutex
 }
 
 // Close removes the temporary files of the repository.
@@ -296,22 +298,33 @@ func (s *storage) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plumbin
 // is read from a copy, so the repository is not written to. A commit
 // depends on its content and on head only, so it keeps its hash for as
 // long as the changes stay the same.
+//
+// This can take seconds where large files are not committed, and the
+// repository can be read meanwhile.
 func (r *Repo) uncommitted(head *object.Commit) ([]Hash, error) {
 	if r.worktree == "" {
 		return nil, nil
 	}
+	r.snapshots.Lock()
+	defer r.snapshots.Unlock()
+	r.mu.Lock()
 	if r.scratch == "" {
 		dir, err := os.MkdirTemp("", "gitj-")
-		if err != nil {
-			return nil, err
+		if err == nil {
+			err = os.Mkdir(filepath.Join(dir, "objects"), 0o700)
 		}
-		if err := os.Mkdir(filepath.Join(dir, "objects"), 0o700); err != nil {
+		if err != nil {
+			r.mu.Unlock()
 			return nil, err
 		}
 		r.scratch = dir
-		r.st.scratch = filesystem.NewObjectStorage(dotgit.New(osfs.New(dir)), cache.NewObjectLRUDefault())
+		// A file that is too large to show is not read into memory.
+		r.st.scratch = filesystem.NewObjectStorageWithOptions(dotgit.New(osfs.New(dir)), cache.NewObjectLRUDefault(),
+			filesystem.Options{LargeObjectThreshold: MaxBlobSize})
 	}
-	index := filepath.Join(r.scratch, "index")
+	scratch := r.scratch
+	r.mu.Unlock()
+	index := filepath.Join(scratch, "index")
 	switch data, err := os.ReadFile(filepath.Join(r.gitDir, "index")); {
 	case errors.Is(err, os.ErrNotExist):
 		os.Remove(index)
@@ -328,7 +341,7 @@ func (r *Repo) uncommitted(head *object.Commit) ([]Hash, error) {
 		cmd.Dir = r.worktree
 		cmd.Env = append(os.Environ(),
 			"GIT_INDEX_FILE="+index,
-			"GIT_OBJECT_DIRECTORY="+filepath.Join(r.scratch, "objects"),
+			"GIT_OBJECT_DIRECTORY="+filepath.Join(scratch, "objects"),
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES="+r.objects,
 			"GIT_AUTHOR_NAME=gitj", "GIT_AUTHOR_EMAIL=gitj", "GIT_AUTHOR_DATE="+date,
 			"GIT_COMMITTER_NAME=gitj", "GIT_COMMITTER_EMAIL=gitj", "GIT_COMMITTER_DATE="+date)
@@ -396,37 +409,67 @@ func (s *storage) Config() (*config.Config, error) {
 	return c, nil
 }
 
-// Log loads the limit most recent commits reachable from a starting point.
-// With an empty rev that is HEAD and the mainline branch (main or master),
-// and the mainline is that branch. The uncommitted changes of the worktree
-// are then commits above HEAD, see uncommitted. Otherwise it is the revision rev, such
-// as a hash or HEAD~10, and the mainline is its first-parent chain. With
-// all set, every ref is a starting point too. So is every commit that
-// extra names, as a hash or as another revision, and that the repository
-// has.
-func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, error) {
+// Walk is a history that is loaded in steps, the most recent commits
+// first. It is for use by one goroutine at a time.
+type Walk struct {
+	r             *Repo
+	tip, mainline Hash
+	// head is the commit that the uncommitted changes are shown above, or
+	// zero for a walk without them. headIsMainline says that it is the
+	// tip of the mainline.
+	head           Hash
+	headIsMainline bool
+	refs           map[Hash][]Ref
+	// shallow holds the commits where the history of a shallow repository
+	// was cut off, which lack their parents.
+	shallow map[Hash]bool
+	// uncommitted flags the commits that stand for uncommitted changes,
+	// which are the first of picked.
+	uncommitted map[Hash]bool
+	// loaded holds every commit that was read, queue those that wait to
+	// be picked, newest first, and picked those of the history.
+	loaded map[Hash]*object.Commit
+	queue  commitHeap
+	picked []*object.Commit
+	inSet  map[Hash]bool
+	// forced are commits to show even when they are older than the
+	// number of commits asked for allows.
+	forced []Hash
+}
+
+// Walk starts a history. With an empty rev it starts at HEAD and the
+// mainline branch (main or master), and the mainline is that branch. The
+// uncommitted changes of the worktree are then commits above HEAD, as
+// Snapshot last found them. Otherwise it starts at the revision rev, such as a hash or
+// HEAD~10, and the mainline is its first-parent chain. With all set, every
+// ref is a starting point too. So is every commit that extra names, as a
+// hash or as another revision, and that the repository has.
+func (r *Repo) Walk(all bool, rev string, extra ...string) (*Walk, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	refs := map[Hash][]Ref{}
-	var tips []Hash
-	mainline := plumbing.ZeroHash
-
+	w := &Walk{
+		r:           r,
+		refs:        map[Hash][]Ref{},
+		shallow:     map[Hash]bool{},
+		uncommitted: map[Hash]bool{},
+		loaded:      map[Hash]*object.Commit{},
+		inSet:       map[Hash]bool{},
+	}
 	head, err := r.r.Head()
 	if err != nil {
 		return nil, fmt.Errorf("read HEAD: %w", err)
 	}
-	refs[head.Hash()] = append(refs[head.Hash()], Ref{"HEAD", RefHead})
-	tip := head.Hash()
+	w.refs[head.Hash()] = append(w.refs[head.Hash()], Ref{"HEAD", RefHead})
+	w.tip = head.Hash()
 	if rev != "" {
 		h, err := r.r.ResolveRevision(plumbing.Revision(rev))
 		if err != nil {
 			return nil, fmt.Errorf("resolve revision %q: %w", rev, err)
 		}
-		tip = *h
+		w.tip = *h
 	}
-	tips = append(tips, tip)
-	mainline = tip
-	var forced []Hash // commits to show even when they are older than the limit allows
+	tips := []Hash{w.tip}
+	w.mainline = w.tip
 	for _, name := range extra {
 		h := plumbing.NewHash(name)
 		if !plumbing.IsHash(name) {
@@ -438,7 +481,7 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 		}
 		if _, err := r.r.CommitObject(h); err == nil {
 			tips = append(tips, h)
-			forced = append(forced, h)
+			w.forced = append(w.forced, h)
 		}
 	}
 
@@ -447,6 +490,7 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 		return nil, err
 	}
 	branches := map[string]Hash{}
+	peeled := r.packedTags()
 	err = iter.ForEach(func(ref *plumbing.Reference) error {
 		if ref.Type() != plumbing.HashReference {
 			return nil
@@ -463,11 +507,18 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 		default:
 			return nil
 		}
-		h := r.peel(ref.Hash())
-		if h.IsZero() {
-			return nil
+		// A branch points at a commit. Only a tag may point at a tag
+		// object, and reading the object of every ref takes long in a
+		// repository with many of them.
+		h := ref.Hash()
+		if p, ok := peeled[h]; ok && !all {
+			h = p
+		} else if kind == RefTag {
+			if h = r.peel(h); h.IsZero() {
+				return nil
+			}
 		}
-		refs[h] = append(refs[h], Ref{name.Short(), kind})
+		w.refs[h] = append(w.refs[h], Ref{name.Short(), kind})
 		if kind == RefBranch {
 			branches[name.Short()] = h
 		}
@@ -481,100 +532,138 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 	}
 	for _, name := range []string{"master", "main"} {
 		if h, ok := branches[name]; ok && rev == "" {
-			mainline = h
+			w.mainline = h
 		}
 	}
-	tips = append(tips, mainline)
-
-	// A shallow repository lacks the parents of the commits where its
-	// history was cut off.
-	shallow := map[Hash]bool{}
+	tips = append(tips, w.mainline)
 	if cut, err := r.st.Shallow(); err == nil {
 		for _, h := range cut {
-			shallow[h] = true
+			w.shallow[h] = true
 		}
-	}
-
-	// Take the most recent commits by committer date.
-	loaded := map[Hash]*object.Commit{}
-	queue := &commitHeap{}
-	push := func(h Hash) error {
-		if _, ok := loaded[h]; ok {
-			return nil
-		}
-		c, err := r.r.CommitObject(h)
-		if err != nil {
-			return fmt.Errorf("read commit %s: %w", h, err)
-		}
-		loaded[h] = c
-		heap.Push(queue, c)
-		return nil
 	}
 	for _, h := range tips {
-		if err := push(h); err != nil {
+		if err := w.push(h); err != nil {
 			return nil, err
 		}
 	}
-	// The uncommitted changes are the top of the history, and of the
-	// mainline when HEAD is its tip.
-	var picked []*object.Commit
-	var warning error
-	uncommitted := map[Hash]bool{}
 	if rev == "" {
-		var hashes []Hash
-		hashes, warning = r.uncommitted(loaded[head.Hash()])
-		for _, h := range hashes {
-			c, err := r.r.CommitObject(h)
-			if err != nil {
-				return nil, fmt.Errorf("read commit %s: %w", h, err)
-			}
-			loaded[h], uncommitted[h] = c, true
-			picked = append(picked, c)
-		}
-		if len(hashes) > 0 && mainline == head.Hash() {
-			mainline = hashes[0]
+		w.head, w.headIsMainline = head.Hash(), w.mainline == head.Hash()
+		if err := w.setUncommitted(r.snapshot); err != nil {
+			return nil, err
 		}
 	}
-	limit += len(picked) // the uncommitted changes do not count
-	for queue.Len() > 0 && len(picked) < limit {
-		c := heap.Pop(queue).(*object.Commit)
-		picked = append(picked, c)
+	return w, nil
+}
+
+// Snapshot reads the uncommitted changes of the worktree again, see
+// uncommitted. The next Load returns a history with them. Another
+// goroutine may call Load meanwhile.
+func (w *Walk) Snapshot() error {
+	if w.head.IsZero() {
+		return nil
+	}
+	w.r.mu.Lock()
+	head := w.loaded[w.head]
+	w.r.mu.Unlock()
+	hashes, err := w.r.uncommitted(head)
+	w.r.mu.Lock()
+	defer w.r.mu.Unlock()
+	w.r.snapshot = hashes
+	return errors.Join(err, w.setUncommitted(hashes))
+}
+
+// setUncommitted replaces the commits that stand for uncommitted changes.
+// They are the top of the history, and of the mainline when HEAD is its
+// tip.
+func (w *Walk) setUncommitted(hashes []Hash) error {
+	w.picked = w.picked[len(w.uncommitted):]
+	for h := range w.uncommitted {
+		delete(w.inSet, h)
+		delete(w.loaded, h)
+	}
+	clear(w.uncommitted)
+	if w.headIsMainline {
+		w.mainline = w.head
+	}
+	commits := make([]*object.Commit, 0, len(hashes)+len(w.picked))
+	for _, h := range hashes {
+		c, err := w.r.r.CommitObject(h)
+		if err != nil {
+			return fmt.Errorf("read commit %s: %w", h, err)
+		}
+		w.loaded[h], w.uncommitted[h], w.inSet[h] = c, true, true
+		commits = append(commits, c)
+	}
+	w.picked = append(commits, w.picked...)
+	if w.headIsMainline && len(hashes) > 0 {
+		w.mainline = hashes[0]
+	}
+	return nil
+}
+
+// push reads a commit and queues it, unless it was read before.
+func (w *Walk) push(h Hash) error {
+	if _, ok := w.loaded[h]; ok {
+		return nil
+	}
+	c, err := w.r.r.CommitObject(h)
+	if err != nil {
+		return fmt.Errorf("read commit %s: %w", h, err)
+	}
+	w.loaded[h] = c
+	heap.Push(&w.queue, c)
+	return nil
+}
+
+// Load adds the n most recent commits by committer date that the walk
+// has not loaded yet, and returns the history of all that it has loaded.
+// The uncommitted changes do not count.
+func (w *Walk) Load(n int) (*History, error) {
+	w.r.mu.Lock()
+	defer w.r.mu.Unlock()
+	for w.queue.Len() > 0 && n > 0 {
+		c := heap.Pop(&w.queue).(*object.Commit)
+		if !w.inSet[c.Hash] {
+			w.inSet[c.Hash] = true
+			w.picked = append(w.picked, c)
+			n--
+		}
 		for _, p := range c.ParentHashes {
-			if err := push(p); err != nil && !(shallow[c.Hash] && errors.Is(err, plumbing.ErrObjectNotFound)) {
+			if err := w.push(p); err != nil && !(w.shallow[c.Hash] && errors.Is(err, plumbing.ErrObjectNotFound)) {
 				return nil, err
 			}
 		}
 	}
-	truncated := queue.Len() > 0
-	inSet := make(map[Hash]bool, len(picked))
-	for _, c := range picked {
-		inSet[c.Hash] = true
-	}
-	for _, h := range forced {
-		if !inSet[h] {
-			inSet[h] = true
-			picked = append(picked, loaded[h])
+	for _, h := range w.forced {
+		if !w.inSet[h] {
+			w.inSet[h] = true
+			w.picked = append(w.picked, w.loaded[h])
 		}
+	}
+	// A forced commit stays in the queue until its parents are due.
+	truncated := false
+	for _, c := range w.queue {
+		truncated = truncated || !w.inSet[c.Hash]
 	}
 
 	// Order children before parents. Taking the most recently unblocked
 	// commit first keeps each branch contiguous below its merge commit.
-	children := map[Hash]int{}
-	for _, c := range picked {
+	children := make(map[Hash]int, len(w.picked))
+	for _, c := range w.picked {
 		for _, p := range c.ParentHashes {
-			if inSet[p] {
+			if w.inSet[p] {
 				children[p]++
 			}
 		}
 	}
 	var stack []*object.Commit
-	for i := len(picked) - 1; i >= 0; i-- {
-		if children[picked[i].Hash] == 0 {
-			stack = append(stack, picked[i])
+	for i := len(w.picked) - 1; i >= 0; i-- {
+		if children[w.picked[i].Hash] == 0 {
+			stack = append(stack, w.picked[i])
 		}
 	}
-	hist := &History{Tip: tip, Mainline: -1, Truncated: truncated, Warning: warning}
-	row := map[Hash]int{}
+	hist := &History{Tip: w.tip, Mainline: -1, Truncated: truncated}
+	row := make(map[Hash]int, len(w.picked))
 	for len(stack) > 0 {
 		c := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -585,8 +674,8 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 			Author:      c.Author.Name,
 			Email:       c.Author.Email,
 			When:        c.Author.When,
-			Refs:        refs[c.Hash],
-			Uncommitted: uncommitted[c.Hash],
+			Refs:        slices.Clone(w.refs[c.Hash]),
+			Uncommitted: w.uncommitted[c.Hash],
 		}
 		if len(c.ParentHashes) > 0 {
 			out.FirstParent = c.ParentHashes[0]
@@ -594,23 +683,23 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 		sort.SliceStable(out.Refs, func(i, j int) bool { return out.Refs[i].Kind < out.Refs[j].Kind })
 		hist.Commits = append(hist.Commits, out)
 		for _, p := range c.ParentHashes {
-			if !inSet[p] {
+			if !w.inSet[p] {
 				continue
 			}
 			if children[p]--; children[p] == 0 {
-				stack = append(stack, loaded[p])
+				stack = append(stack, w.loaded[p])
 			}
 		}
 	}
 	for i, c := range hist.Commits {
-		for _, p := range loaded[c.Hash].ParentHashes {
+		for _, p := range w.loaded[c.Hash].ParentHashes {
 			if j, ok := row[p]; ok {
 				c.Parents = append(c.Parents, j)
 			} else {
 				c.Parents = append(c.Parents, -1)
 			}
 		}
-		if c.Hash == mainline {
+		if c.Hash == w.mainline {
 			hist.Mainline = i
 		}
 	}
@@ -646,6 +735,24 @@ func (r *Repo) Detail(h Hash) (Detail, error) {
 		Committer: Signature{c.Committer.Name, c.Committer.Email, c.Committer.When},
 		Message:   c.Message,
 	}, nil
+}
+
+// packedTags reads from the packed-refs file what the tag objects of the
+// packed tags point at. With all set, a starting point has to be a commit,
+// which the file does not say, so the object is read then.
+func (r *Repo) packedTags() map[Hash]Hash {
+	data, _ := os.ReadFile(filepath.Join(filepath.Dir(r.objects), "packed-refs"))
+	peeled := map[Hash]Hash{}
+	var tag Hash
+	for line := range strings.Lines(string(data)) {
+		// A line that starts with ^ holds the target of the line before.
+		if target, ok := strings.CutPrefix(line, "^"); ok {
+			peeled[tag] = plumbing.NewHash(strings.TrimSpace(target))
+		} else if hash, _, ok := strings.Cut(line, " "); ok {
+			tag = plumbing.NewHash(hash)
+		}
+	}
+	return peeled
 }
 
 // peel resolves an annotated tag to the commit it points at. It returns

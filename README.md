@@ -104,6 +104,10 @@ merged keep the line to their fork point.
 - "Branches | Merges only" hides the commits of merged branches, so that each
   merge is one row. The arrow on a merge row opens that one branch.
 
+The window opens with the 1000 most recent commits. The rest load in the
+background, 1000 at a time, up to the number that `-n` sets. The last row says
+that they are loading, and afterwards offers to load more.
+
 Each row shows the author with their address, and the date and time the commit
 was written. "Refresh", or the `r` or F5 key, reads the commits and refs from
 disk again, for example after a commit or a fetch in another terminal. A
@@ -117,7 +121,9 @@ up to two rows above HEAD:
 - "Unstaged changes" is the rest of the worktree, with the new files that
   `.gitignore` does not exclude.
 
-A row is there only when it has changes. Select both rows to review everything
+gitj reads these changes after the window is up, and the header says so
+until the rows are there. With large files that are not committed or ignored,
+that takes seconds. A row is there only when it has changes. Select both rows to review everything
 since HEAD. While a merge or a rebase has conflicts, one row "Uncommitted
 changes" holds both. "Refresh" reads the changes again.
 
