@@ -1010,3 +1010,30 @@ func (r *Repo) Grep(ctx context.Context, commit Hash, word string, limit int) (l
 	}
 	return nil, false, fmt.Errorf("git grep: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
 }
+
+// Checkout returns the directory of the checked out files when they are
+// the files of a commit, and "" otherwise. They are those of the newest
+// commit that stands for uncommitted changes, as last read, or else
+// those of HEAD while nothing is uncommitted.
+func (r *Repo) Checkout(commit Hash) string {
+	r.mu.Lock()
+	worktree, snapshot := r.worktree, r.snapshot
+	head, err := r.r.Head()
+	r.mu.Unlock()
+	switch {
+	case worktree == "" || commit.IsZero():
+		return ""
+	case len(snapshot) > 0:
+		if snapshot[0] != commit {
+			return ""
+		}
+		return worktree
+	case err != nil || head.Hash() != commit:
+		return ""
+	}
+	// The uncommitted changes may not have been read, so Git is asked.
+	if out, err := exec.Command("git", "-C", worktree, "status", "--porcelain").Output(); err != nil || len(out) > 0 {
+		return ""
+	}
+	return worktree
+}

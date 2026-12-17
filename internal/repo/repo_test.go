@@ -593,3 +593,42 @@ printf 'open again\n' > d/b
 		t.Errorf("without a match: got %v, %v, %v", lines, more, err)
 	}
 }
+
+func TestCheckout(t *testing.T) {
+	dir := script(t, `
+commit one
+commit two
+`)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := r.Log(10, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With nothing uncommitted, the files are those of HEAD.
+	if got := r.Checkout(h.Commits[0].Hash); got != dir {
+		t.Errorf("HEAD: got %q, want %q", got, dir)
+	}
+	if got := r.Checkout(h.Commits[1].Hash); got != "" {
+		t.Errorf("the parent of HEAD: got %q, want none", got)
+	}
+	// With a change, they are those of the commit that stands for it.
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Checkout(h.Commits[0].Hash); got != "" {
+		t.Errorf("HEAD with a change: got %q, want none", got)
+	}
+	if h, err = r.Log(10, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Checkout(h.Commits[0].Hash); got != dir || !h.Commits[0].Uncommitted {
+		t.Errorf("the uncommitted changes: got %q, want %q", got, dir)
+	}
+	if got := r.Checkout(h.Commits[1].Hash); got != "" {
+		t.Errorf("HEAD below uncommitted changes: got %q, want none", got)
+	}
+}
