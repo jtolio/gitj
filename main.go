@@ -593,8 +593,9 @@ With a merge request, gitj fetches it and shows its commits, its
 description and its comment threads, and comments can be written. A merge
 request is given with -mr, as a URL, as !123, or as a number that is not
 a commit. The access token comes from the GITLAB_TOKEN environment
-variable or from a .gitj.conf file in the home directory, the repository
-or the current directory:
+variable, from gitj/gitj.conf in $XDG_CONFIG_HOME, which defaults to
+~/.config, or from a .gitj.conf file in the home directory, the repository
+or the current directory. Each file overrides the ones before it:
 
     [gitlab "gitlab.example.com"]
         token = ...

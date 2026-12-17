@@ -197,8 +197,11 @@ With a merge request, gitj loads it from GitLab, fetches its commits with
 ### Access token
 
 gitj needs a GitLab personal access token with the `api` scope. It reads the
-token from the `GITLAB_TOKEN` environment variable, or from a `.gitj.conf` file
-in your home directory, in the repository, or in the current directory:
+token from the `GITLAB_TOKEN` environment variable, from
+`$XDG_CONFIG_HOME/gitj/gitj.conf`, where `XDG_CONFIG_HOME` defaults to
+`~/.config`, or from a `.gitj.conf` file in your home directory, in the
+repository, or in the current directory. Each file overrides the ones before
+it:
 
 ```
 [gitlab "gitlab.example.com"]

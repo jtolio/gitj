@@ -21,12 +21,7 @@ const forgeTimeout = 2 * time.Minute
 // fetches its head commit into the repository. With clone, the repository
 // was created to hold the merge request.
 func openReview(r *repo.Repo, ref string, clone bool) (forge.Forge, *forge.Review, error) {
-	var paths []string
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".gitj.conf"))
-	}
-	paths = append(paths, filepath.Join(r.Path(), ".gitj.conf"), ".gitj.conf")
-	req := forge.Request{Ref: ref, Config: forge.LoadConfig(paths...), Clone: clone}
+	req := forge.Request{Ref: ref, Config: forge.LoadConfig(configPaths(r.Path())...), Clone: clone}
 	for _, remote := range r.Remotes() {
 		req.Remotes = append(req.Remotes, forge.Remote{Name: remote.Name, URL: remote.URL})
 	}
@@ -51,6 +46,27 @@ func openReview(r *repo.Repo, ref string, clone bool) (forge.Forge, *forge.Revie
 	}
 	fetchVersions(r, mr)
 	return f, mr, nil
+}
+
+// configPaths lists the configuration files of a repository, each
+// overriding the ones before it: gitj/gitj.conf in $XDG_CONFIG_HOME, which
+// defaults to ~/.config, and then .gitj.conf in the home directory, in the
+// repository and in the current directory.
+func configPaths(repoPath string) []string {
+	var paths []string
+	home, err := os.UserHomeDir()
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(xdg) && err == nil {
+		// The XDG specification ignores a relative path.
+		xdg = filepath.Join(home, ".config")
+	}
+	if filepath.IsAbs(xdg) {
+		paths = append(paths, filepath.Join(xdg, "gitj", "gitj.conf"))
+	}
+	if err == nil {
+		paths = append(paths, filepath.Join(home, ".gitj.conf"))
+	}
+	return append(paths, filepath.Join(repoPath, ".gitj.conf"), ".gitj.conf")
 }
 
 // tempRepo creates an empty repository in a new temporary directory.

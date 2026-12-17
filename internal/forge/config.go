@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Config holds settings from .gitj.conf files, keyed by section, such as
+// Config holds settings from gitj.conf files, keyed by section, such as
 // `gitlab "gitlab.example.com"`, and then by name.
 //
 // A file looks like a Git configuration file:

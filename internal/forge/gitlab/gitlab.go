@@ -91,7 +91,7 @@ func open(req forge.Request) (forge.Forge, error) {
 		c.token = req.Config.Get("gitlab", host, "token")
 	}
 	if c.token == "" {
-		return nil, fmt.Errorf("no access token for %s: set GITLAB_TOKEN, or add this to .gitj.conf in the repository or your home directory:\n\n[gitlab %q]\n\ttoken = ...", host, host)
+		return nil, fmt.Errorf("no access token for %s: set GITLAB_TOKEN, or add this to ~/.config/gitj/gitj.conf or to .gitj.conf in the repository:\n\n[gitlab %q]\n\ttoken = ...", host, host)
 	}
 	return c, nil
 }
