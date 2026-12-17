@@ -46,6 +46,7 @@ type Server struct {
 	// path, with the version that the text has there.
 	sent    map[string]document
 	err     error // set once the server is gone
+	ready   bool  // the server has answered a question
 	started sync.Once
 	initErr error
 	dir     string
@@ -97,6 +98,14 @@ func Start(dir string, command []string) (*Server, error) {
 func (s *Server) Close() {
 	s.cmd.Process.Kill()
 	s.cmd.Wait()
+}
+
+// Ready reports whether the server has answered a question. Until it
+// has read the project, a server keeps its first question waiting.
+func (s *Server) Ready() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ready
 }
 
 // Alive reports whether the server is still running.
@@ -211,6 +220,11 @@ func (s *Server) call(ctx context.Context, method string, params, result any) er
 	}
 	select {
 	case r := <-ch:
+		if method != "initialize" {
+			s.mu.Lock()
+			s.ready = true
+			s.mu.Unlock()
+		}
 		if r.err != nil || result == nil || len(r.result) == 0 {
 			return r.err
 		}
@@ -361,6 +375,13 @@ func (s *Server) References(ctx context.Context, at Location, language string) (
 		return nil, err
 	}
 	return locations(raw)
+}
+
+// Warm starts the server on a file and waits until it answers, so that
+// later questions are answered without that wait.
+func (s *Server) Warm(ctx context.Context, path, language string) error {
+	_, err := s.Hover(ctx, Location{Path: path}, language)
+	return err
 }
 
 // Hover returns what the server says about the name at a position, as

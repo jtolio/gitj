@@ -405,10 +405,12 @@ func (a *App) clearHover() {
 	}
 }
 
-// hoverEvent follows the pointer over the code.
+// hoverEvent follows the pointer over the code. A scroll or a press puts
+// other code under the pointer or starts something else, so the box goes
+// away. The pointer rests again where a button is released.
 func (a *App) hoverEvent(gtx C, e pointer.Event) {
 	n := &a.nav
-	if e.Kind != pointer.Move {
+	if e.Kind != pointer.Move && e.Kind != pointer.Release {
 		a.clearHover()
 		return
 	}
@@ -427,7 +429,7 @@ func (a *App) hoverEvent(gtx C, e pointer.Event) {
 // describe looks up the name under the pointer, to show beside it the
 // most exact description that there is: what a language server says about
 // it, or else the definitions with that name, one in full or several as a
-// list.
+// list. A server that is still reading its project is not waited for.
 func (a *App) describe() {
 	s := a.nav.hover
 	if !nav.Supported(s.path) {
@@ -436,6 +438,7 @@ func (a *App) describe() {
 	ctx, post := a.start(&a.nav.hoverLook)
 	n := a.navigator(s.old)
 	p, precise := a.precise(s)
+	precise = precise && p.ready()
 	show := func(text []string) {
 		post(func() {
 			if a.nav.hovering && a.nav.hover == s {
@@ -473,7 +476,12 @@ func (a *App) describe() {
 // that of the code list.
 func (a *App) layoutHover(gtx C, size image.Point) {
 	n := &a.nav
-	if n.hoverWait && !gtx.Now.Before(n.hoverDue) {
+	switch {
+	case !n.hoverWait:
+	case gtx.Now.Before(n.hoverDue):
+		// A frame can come early, and no other one is due.
+		gtx.Execute(op.InvalidateCmd{At: n.hoverDue})
+	default:
 		n.hoverWait = false
 		a.describe()
 	}

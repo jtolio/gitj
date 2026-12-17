@@ -62,9 +62,10 @@ type serverSet struct {
 	// language. An empty one turns the server of a language off.
 	configured map[string][]string
 	running    map[string]*lsp.Server // by command and directory
+	warming    map[string]bool        // servers that are being started
 }
 
-var servers = serverSet{commands: map[string][]string{}, running: map[string]*lsp.Server{}}
+var servers = serverSet{commands: map[string][]string{}, running: map[string]*lsp.Server{}, warming: map[string]bool{}}
 
 // configure takes the [lsp "language"] sections of the config file. The
 // command of a section replaces the default one, and an empty command
@@ -114,12 +115,23 @@ func (s *serverSet) command(language string) []string {
 	return found
 }
 
+func serverKey(command []string, dir string) string { return strings.Join(command, " ") + "\x00" + dir }
+
+// ready reports whether the server for a command in a directory runs
+// and has read its project, so that it answers without a wait.
+func (s *serverSet) ready(command []string, dir string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	srv := s.running[serverKey(command, dir)]
+	return srv != nil && srv.Alive() && srv.Ready()
+}
+
 // server returns the running server for a command in a directory, and
 // starts it first if need be.
 func (s *serverSet) server(command []string, dir string) (*lsp.Server, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := strings.Join(command, " ") + "\x00" + dir
+	key := serverKey(command, dir)
 	if srv := s.running[key]; srv != nil && srv.Alive() {
 		return srv, nil
 	}
@@ -245,6 +257,52 @@ func (p precise) results(locs []lsp.Location) []nav.Result {
 		out = append(out, r)
 	}
 	return out
+}
+
+// ready reports whether the server answers without a wait.
+func (p precise) ready() bool { return servers.ready(p.command, p.dir) }
+
+// warm starts the language server for the open file, if there is one
+// and it does not run yet, so that it has read the project by the time
+// it is asked. The history header says so meanwhile.
+func (a *App) warm() {
+	f := &a.file
+	path := f.path
+	if f.changed {
+		path = f.newPath
+	}
+	p, ok := a.precise(symbol{path: path})
+	if !ok || f.info || p.ready() {
+		return
+	}
+	key := serverKey(p.command, p.dir)
+	servers.mu.Lock()
+	warming := servers.warming[key]
+	servers.warming[key] = true
+	servers.mu.Unlock()
+	if warming {
+		return
+	}
+	status := "starting " + p.name() + "…"
+	a.status = status
+	go func() {
+		srv, err := servers.server(p.command, p.dir)
+		if err == nil {
+			err = srv.Warm(context.Background(), p.file, p.language)
+		}
+		servers.mu.Lock()
+		delete(servers.warming, key)
+		servers.mu.Unlock()
+		a.apply <- func() {
+			if a.status == status {
+				a.status = ""
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "gitj: %s: %v\n", p.name(), err)
+			}
+		}
+		a.win.Invalidate()
+	}()
 }
 
 // working shows in the history header that a server is being asked,

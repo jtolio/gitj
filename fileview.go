@@ -198,6 +198,7 @@ func (a *App) openFile(name string) {
 	}
 	f.digits = max(len(strconv.Itoa(max(len(f.old), len(f.new)))), 3)
 	f.rebuild()
+	a.warm()
 }
 
 // moveChips describes the moved blocks in the rows of change number
