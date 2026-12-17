@@ -68,7 +68,7 @@ Flags come before the other arguments.
 | `gitj HEAD~10` | the history from that commit, with the commit selected |
 | `gitj origin/main fork/topic topic` | the history of all three, with the first one selected |
 | `gitj -all` | every branch and tag, not only HEAD and the mainline |
-| `gitj -n 5000` | 5000 commits instead of 1000 |
+| `gitj -n 5000` | 5000 commits instead of 50000 |
 | `gitj -mr 123` | merge request 123 of the `origin` remote |
 
 An argument that names a directory is the repository. Any other argument is a

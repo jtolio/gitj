@@ -569,7 +569,7 @@ Keys:
 `
 
 func main() {
-	limit := flag.Int("n", 1000, "number of commits to load")
+	limit := flag.Int("n", 50000, "number of commits to load")
 	mrFlag := flag.String("mr", "", "merge request to review, as a number or a URL")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
