@@ -30,6 +30,9 @@ type Request struct {
 	Ref     string
 	Remotes []Remote
 	Config  Config
+	// Clone is set when the repository was created to hold this review.
+	// It has no remotes, so the backend says where to fetch from.
+	Clone bool
 }
 
 // Opener connects to the review that a request names.
@@ -88,6 +91,8 @@ type Review struct {
 	// source branch.
 	Base, Head string
 	// Remote and FetchRef name where the head commit can be fetched from.
+	// Remote is a remote of the repository, or a URL for a repository
+	// that was created to hold the review.
 	Remote, FetchRef string
 
 	// Versions lists the states that the review went through, one per

@@ -18,14 +18,15 @@ import (
 const forgeTimeout = 2 * time.Minute
 
 // openReview connects to the merge request that ref names, loads it, and
-// fetches its head commit into the repository.
-func openReview(r *repo.Repo, ref string) (forge.Forge, *forge.Review, error) {
+// fetches its head commit into the repository. With clone, the repository
+// was created to hold the merge request.
+func openReview(r *repo.Repo, ref string, clone bool) (forge.Forge, *forge.Review, error) {
 	var paths []string
 	if home, err := os.UserHomeDir(); err == nil {
 		paths = append(paths, filepath.Join(home, ".gitj.conf"))
 	}
 	paths = append(paths, filepath.Join(r.Path(), ".gitj.conf"), ".gitj.conf")
-	req := forge.Request{Ref: ref, Config: forge.LoadConfig(paths...)}
+	req := forge.Request{Ref: ref, Config: forge.LoadConfig(paths...), Clone: clone}
 	for _, remote := range r.Remotes() {
 		req.Remotes = append(req.Remotes, forge.Remote{Name: remote.Name, URL: remote.URL})
 	}
@@ -39,11 +40,30 @@ func openReview(r *repo.Repo, ref string) (forge.Forge, *forge.Review, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := fetchReview(r, mr); err != nil {
+	if err := fetchReview(r, mr, clone); err != nil {
 		return nil, nil, err
+	}
+	if clone {
+		// The history is read from HEAD, which a new repository lacks.
+		if out, err := exec.Command("git", "-C", r.Path(), "update-ref", "--no-deref", "HEAD", mr.Head).CombinedOutput(); err != nil {
+			return nil, nil, fmt.Errorf("git update-ref HEAD %s: %w\n%s", mr.Head, err, out)
+		}
 	}
 	fetchVersions(r, mr)
 	return f, mr, nil
+}
+
+// tempRepo creates an empty repository in a new temporary directory.
+func tempRepo() (dir string, r *repo.Repo, err error) {
+	if dir, err = os.MkdirTemp("", "gitj-"); err != nil {
+		return "", nil, err
+	}
+	if out, err := exec.Command("git", "init", "--quiet", "--bare", dir).CombinedOutput(); err != nil {
+		os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("git init %s: %w\n%s", dir, err, out)
+	}
+	r, err = repo.Open(dir)
+	return dir, r, err
 }
 
 // fetchReview makes sure the head commit of a review is in the
@@ -52,19 +72,34 @@ func openReview(r *repo.Repo, ref string) (forge.Forge, *forge.Review, error) {
 //
 // The ref of the review is fetched first. Where it does not hold the
 // head, as can be after a merge, the head is fetched by its hash.
-func fetchReview(r *repo.Repo, mr *forge.Review) error {
-	// What git reports is shown only when neither fetch brings the head,
-	// since the first one fails for a merge request whose ref is gone.
+//
+// A shallow repository, or one that is to become shallow, takes only the
+// commits of the review: those that the target branch does not have. A
+// merged review has no such commits, and then the head commit alone is
+// fetched.
+func fetchReview(r *repo.Repo, mr *forge.Review, shallow bool) error {
+	limits := []string{""}
+	if shallow || r.Shallow() {
+		limits = []string{"--shallow-exclude=" + mr.Target, "--depth=1"}
+	}
+	// What git reports is shown only when no fetch brings the head, since
+	// the first one fails for a merge request whose ref is gone.
 	var failure error
 	var output bytes.Buffer
-	for _, what := range []string{mr.FetchRef, mr.Head} {
-		if r.Resolves(mr.Head) {
-			return nil
-		}
-		cmd := exec.Command("git", "-C", r.Path(), "fetch", "--quiet", mr.Remote, what)
-		cmd.Stderr = &output
-		if err := cmd.Run(); err != nil {
-			failure = fmt.Errorf("git fetch %s %s: %w", mr.Remote, what, err)
+	for _, limit := range limits {
+		for _, what := range []string{mr.FetchRef, mr.Head} {
+			if r.Resolves(mr.Head) {
+				return nil
+			}
+			args := []string{"-C", r.Path(), "fetch", "--quiet", mr.Remote, what}
+			if limit != "" {
+				args = append(args, limit)
+			}
+			cmd := exec.Command("git", args...)
+			cmd.Stderr = &output
+			if err := cmd.Run(); err != nil {
+				failure = fmt.Errorf("git %s: %w", strings.Join(args[2:], " "), err)
+			}
 		}
 	}
 	if r.Resolves(mr.Head) {
@@ -128,13 +163,21 @@ func fetchVersions(r *repo.Repo, mr *forge.Review) {
 			missing = append(missing, hash)
 		}
 	}
-	// One hash that the remote refuses fails a whole fetch, so each is
-	// fetched on its own.
+	// A shallow repository takes the commits without their history.
+	args := []string{"-C", r.Path(), "fetch", "--quiet", mr.Remote}
+	if r.Shallow() {
+		args = append(args, "--depth=1")
+	}
+	// One fetch brings them all. One hash that the remote refuses fails
+	// that fetch, and then each is fetched on its own.
+	if len(missing) > 1 {
+		exec.Command("git", append(args, missing...)...).Run()
+	}
 	for _, hash := range missing {
 		if r.Resolves(hash) {
 			continue
 		}
-		if err := exec.Command("git", "-C", r.Path(), "fetch", "--quiet", mr.Remote, hash).Run(); err != nil {
+		if err := exec.Command("git", append(args, hash)...).Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "gitj: commit %.12s of %s could not be fetched: %v\n", hash, mr.ID, err)
 		}
 	}
@@ -181,7 +224,7 @@ func (a *App) forgeDo(label string, action func(ctx context.Context) error) {
 		var mr *forge.Review
 		if err == nil {
 			if mr, err = a.forge.Review(ctx); err == nil {
-				if err = fetchReview(a.repo, mr); err == nil {
+				if err = fetchReview(a.repo, mr, false); err == nil {
 					fetchVersions(a.repo, mr)
 				}
 			}

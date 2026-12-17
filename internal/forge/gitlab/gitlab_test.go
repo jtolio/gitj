@@ -30,7 +30,6 @@ func TestOpen(t *testing.T) {
 		{"123", "https://gitlab.example.com/api/v4", "group/project", "123", "origin"},
 		{"!7", "https://gitlab.example.com/api/v4", "group/project", "7", "origin"},
 		{"https://gitlab.example.com/me/project/-/merge_requests/9/diffs", "https://gitlab.example.com/api/v4", "me/project", "9", "fork"},
-		{"http://localhost:8080/other/thing/merge_requests/4", "http://localhost:8080/api/v4", "other/thing", "4", "origin"},
 	}
 	for _, tt := range tests {
 		f, err := open(forge.Request{Ref: tt.ref, Remotes: remotes})
@@ -42,12 +41,25 @@ func TestOpen(t *testing.T) {
 			t.Errorf("open(%q) = %+v", tt.ref, c)
 		}
 	}
+	// A URL of a project that no remote has is refused, except for a
+	// repository that was created to hold the merge request.
+	other := "http://localhost:8080/other/thing/merge_requests/4"
+	if _, err := open(forge.Request{Ref: other, Remotes: remotes}); err == nil {
+		t.Errorf("open(%q) in a repository of another project did not fail", other)
+	}
+	f, err := open(forge.Request{Ref: other, Clone: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := f.(*client); c.api != "http://localhost:8080/api/v4" || c.project != "other/thing" || c.iid != "4" || c.remote != "" {
+		t.Errorf("open(%q) for a new repository = %+v", other, c)
+	}
 	if _, err := open(forge.Request{Ref: "https://example.com/some/page", Remotes: remotes}); err != forge.ErrNotMine {
 		t.Errorf("open of a foreign URL = %v, want ErrNotMine", err)
 	}
 	t.Setenv("GITLAB_TOKEN", "")
 	conf := forge.Config{`gitlab "gitlab.example.com"`: {"token": "from-file", "url": "http://127.0.0.1:1/"}}
-	f, err := open(forge.Request{Ref: "5", Remotes: remotes, Config: conf})
+	f, err = open(forge.Request{Ref: "5", Remotes: remotes, Config: conf})
 	if err != nil {
 		t.Fatal(err)
 	}

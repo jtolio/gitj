@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"container/heap"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -115,6 +116,13 @@ func (r *Repo) Remotes() []Remote {
 		}
 	}
 	return out
+}
+
+// Shallow reports whether the repository holds only a part of its
+// history, as after a fetch with a depth.
+func (r *Repo) Shallow() bool {
+	cut, err := r.st.Shallow()
+	return err == nil && len(cut) > 0
 }
 
 // ParseHash converts the hexadecimal form of a hash.
@@ -341,6 +349,15 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 	}
 	tips = append(tips, mainline)
 
+	// A shallow repository lacks the parents of the commits where its
+	// history was cut off.
+	shallow := map[Hash]bool{}
+	if cut, err := r.st.Shallow(); err == nil {
+		for _, h := range cut {
+			shallow[h] = true
+		}
+	}
+
 	// Take the most recent commits by committer date.
 	loaded := map[Hash]*object.Commit{}
 	queue := &commitHeap{}
@@ -366,7 +383,7 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 		c := heap.Pop(queue).(*object.Commit)
 		picked = append(picked, c)
 		for _, p := range c.ParentHashes {
-			if err := push(p); err != nil {
+			if err := push(p); err != nil && !(shallow[c.Hash] && errors.Is(err, plumbing.ErrObjectNotFound)) {
 				return nil, err
 			}
 		}

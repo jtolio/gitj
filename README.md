@@ -74,6 +74,13 @@ An argument that names a directory is the repository. Any other argument is a
 revision, or a merge request if it is a URL, starts with `!`, or is a number
 that is not a commit.
 
+A merge request given as a URL needs no repository. Where the current directory
+is not one, gitj creates a repository in a temporary directory, fetches into it
+the commits of the merge request, its base and its earlier versions, and
+removes it on exit. The current directory is not touched. The history then
+shows those commits only. In a repository that has no remote for the project of
+the URL, gitj refuses and fetches nothing.
+
 `gitj -h` lists every mouse action and key. So does the `?` key inside gitj.
 
 ## The history panel

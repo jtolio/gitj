@@ -285,3 +285,42 @@ git rev-parse HEAD
 		t.Error("the commit does not resolve after it is fetched")
 	}
 }
+
+// A shallow repository lacks the parents of the commits where its history
+// was cut off. The history ends there.
+func TestLogOfShallowRepository(t *testing.T) {
+	dir := t.TempDir()
+	out, err := exec.Command("sh", "-ec", `
+		cd "$1"
+		git init -q -b main origin
+		cd origin
+		git config user.name T
+		git config user.email t@example.com
+		for n in 1 2 3 4; do
+			git commit -q --allow-empty -m "commit $n"
+		done
+		cd ..
+		git clone -q --depth=2 "file://$1/origin" shallow
+	`, "sh", dir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	r, err := Open(dir + "/shallow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Shallow() {
+		t.Error("the repository does not count as shallow")
+	}
+	hist, err := r.Log(100, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subjects []string
+	for _, c := range hist.Commits {
+		subjects = append(subjects, c.Subject)
+	}
+	if got := strings.Join(subjects, ", "); got != "commit 4, commit 3" {
+		t.Errorf("commits: %s, want commit 4, commit 3", got)
+	}
+}

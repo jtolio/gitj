@@ -57,9 +57,12 @@ func open(req forge.Request) (forge.Forge, error) {
 		base, c.project, c.iid = m[1], m[2], m[3]
 		host = strings.SplitN(base, "//", 2)[1]
 		for _, r := range req.Remotes {
-			if _, path := splitRemote(r.URL); path == c.project || c.remote == "" && r.Name == "origin" {
+			if _, path := splitRemote(r.URL); path == c.project {
 				c.remote = r.Name
 			}
+		}
+		if c.remote == "" && !req.Clone {
+			return nil, fmt.Errorf("no remote of the repository is the project %s of merge request %s. Outside of a repository, gitj fetches a merge request given as a URL into a temporary one", c.project, c.iid)
 		}
 	} else if m := numPattern.FindStringSubmatch(req.Ref); m != nil {
 		c.iid = m[1]
@@ -76,7 +79,7 @@ func open(req forge.Request) (forge.Forge, error) {
 	} else {
 		return nil, forge.ErrNotMine
 	}
-	if c.remote == "" {
+	if c.remote == "" && !req.Clone {
 		return nil, fmt.Errorf("the repository has no remote to fetch merge request %s from", req.Ref)
 	}
 	if u := req.Config.Get("gitlab", host, "url"); u != "" {
@@ -109,7 +112,7 @@ func splitRemote(remote string) (host, path string) {
 func (c *client) call(ctx context.Context, method, path string, body, out any) (http.Header, error) {
 	u := c.api + "/projects/" + url.PathEscape(c.project)
 	if strings.HasPrefix(path, "/") {
-		u += path
+		u += strings.TrimSuffix(path, "/") // "/" is the project itself
 	} else if path == "user" {
 		u = c.api + "/user"
 	} else {
@@ -300,6 +303,17 @@ func (c *client) Review(ctx context.Context) (*forge.Review, error) {
 		return nil, fmt.Errorf("merge request !%s has no commits", c.iid)
 	}
 	c.lines = map[string]map[string]*fileLines{}
+	// A repository without a remote for the project fetches from the URL
+	// of the project.
+	if c.remote == "" {
+		var project struct {
+			URL string `json:"ssh_url_to_repo"`
+		}
+		if _, err := c.call(ctx, "GET", "/", nil, &project); err != nil {
+			return nil, err
+		}
+		c.remote = project.URL
+	}
 
 	r := &forge.Review{
 		ID: "!" + c.iid, Title: mr.Title, Description: mr.Description, State: mr.State, URL: mr.URL,

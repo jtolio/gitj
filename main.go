@@ -9,7 +9,9 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"gioui.org/app"
 	"gioui.org/f32"
@@ -583,6 +585,10 @@ or the current directory:
     [gitlab "gitlab.example.com"]
         token = ...
 
+A merge request given as a URL needs no repository. Outside of one, gitj
+fetches the commits of the merge request into a temporary repository and
+removes it on exit. In a repository of another project, gitj refuses.
+
 `)
 		flag.PrintDefaults()
 		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
@@ -602,20 +608,44 @@ or the current directory:
 		flag.Usage()
 		os.Exit(2)
 	}
+	// temp is the directory of a repository that exists only for this
+	// run. Every way out removes it.
+	temp := ""
+	exit := func(code int) {
+		if temp != "" {
+			os.RemoveAll(temp)
+		}
+		os.Exit(code)
+	}
 	fail := func(err error) {
 		fmt.Fprintln(os.Stderr, "gitj:", err)
-		os.Exit(1)
-	}
-	r, err := repo.Open(path)
-	if err != nil {
-		fail(err)
+		exit(1)
 	}
 	// A merge request is named by the flag, by a URL, by a number after
 	// !, or by a number that is not a commit.
 	ref := *mrFlag
+	if ref == "" && strings.Contains(rev, "://") {
+		ref, rev = rev, ""
+	}
+	r, err := repo.Open(path)
+	if err != nil && strings.Contains(ref, "://") {
+		// A URL says where the merge request is, so it needs no repository
+		// to be at hand. It is fetched into a temporary one.
+		fmt.Fprintf(os.Stderr, "gitj: %s is not a repository, using a temporary one\n", path)
+		temp, r, err = tempRepo()
+		interrupt := make(chan os.Signal, 1)
+		signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		go func() {
+			<-interrupt
+			exit(1)
+		}()
+	}
+	if err != nil {
+		fail(err)
+	}
 	if ref == "" && rev != "" {
 		digits := strings.Trim(rev, "0123456789") == ""
-		if strings.HasPrefix(rev, "!") || strings.Contains(rev, "://") || digits && !r.Resolves(rev) {
+		if strings.HasPrefix(rev, "!") || digits && !r.Resolves(rev) {
 			ref, rev = rev, ""
 		}
 	}
@@ -625,7 +655,7 @@ or the current directory:
 	)
 	if ref != "" {
 		fmt.Fprintf(os.Stderr, "gitj: loading merge request %s\n", ref)
-		if f, mr, err = openReview(r, ref); err != nil {
+		if f, mr, err = openReview(r, ref, temp != ""); err != nil {
 			fail(err)
 		}
 		rev = mr.Head
@@ -641,10 +671,9 @@ or the current directory:
 			err = a.run()
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "gitj:", err)
-			os.Exit(1)
+			fail(err)
 		}
-		os.Exit(0)
+		exit(0)
 	}()
 	app.Main()
 }
