@@ -23,6 +23,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"gioui.org/x/component"
@@ -159,6 +160,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, tips [
 	a.th, a.mono = newTheme()
 	a.history.list.Axis = layout.Vertical
 	a.history.versionList.Axis = layout.Vertical
+	a.history.versionsSplit.Axis = layout.Vertical
 	a.tree.list.Axis = layout.Vertical
 	a.file.list.Axis = layout.Vertical
 	a.file.split = true
@@ -347,12 +349,10 @@ func (a *App) Layout(gtx C) D {
 		a.layoutHistory,
 		func(gtx C) D {
 			return a.hsplit.Layout(gtx, a.layoutTree, a.layoutFile, func(gtx C) D {
-				return fill(colHandle)(sized(gtx, image.Pt(gtx.Dp(4), gtx.Constraints.Max.Y)))
+				return fill(colHandle)(sized(gtx, image.Pt(gtx.Dp(handleSize), gtx.Constraints.Max.Y)))
 			})
 		},
-		func(gtx C) D {
-			return fill(colHandle)(sized(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(4))))
-		},
+		rowHandle,
 	)
 	if a.help {
 		a.layoutHelp(gtx)
@@ -361,6 +361,15 @@ func (a *App) Layout(gtx C) D {
 		a.layoutMenu(gtx)
 	}
 	return d
+}
+
+// handleSize is the thickness of the handle between two resizable areas.
+const handleSize unit.Dp = 4
+
+// rowHandle draws the handle between two areas that are one above the
+// other.
+func rowHandle(gtx C) D {
+	return fill(colHandle)(sized(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(handleSize))))
 }
 
 // layoutHelp draws the list of controls over the whole window. A click

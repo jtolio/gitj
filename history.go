@@ -61,9 +61,14 @@ type historyPanel struct {
 	version, compare int
 	rebaseToggle     [2]widget.Clickable
 	versionList      widget.List
-	versionClicks    []widget.Clickable // one per version
-	versionsHidden   bool               // the rows of earlier versions are hidden
-	versionsArrow    widget.Clickable
+	// versionsSplit divides the panel between the rows of the merge
+	// request and the commits. Until its handle is dragged, the rows of
+	// the merge request get the height of up to five of them.
+	versionsSplit   component.Resize
+	versionsDragged bool
+	versionClicks   []widget.Clickable // one per version
+	versionsHidden  bool               // the rows of earlier versions are hidden
+	versionsArrow   widget.Clickable
 
 	// collapsed hides the commits of merged branches, so that each merge
 	// is a single row. override lists the merges whose branch the user
@@ -748,10 +753,14 @@ func (a *App) layoutHistory(gtx C) D {
 			// The merge request and its versions have a list of their
 			// own above the commits, so that the commits can scroll to
 			// those of a selected version.
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D {
-					gtx.Constraints.Min.Y = 0
-					gtx.Constraints.Max.Y = min(extra, 5) * max(h.rowHeight, gtx.Dp(20))
+			if !h.versionsDragged {
+				rows := min(extra, 5) * max(h.rowHeight, gtx.Dp(20))
+				h.versionsSplit.Ratio = min(float32(rows)/float32(max(gtx.Constraints.Max.Y-gtx.Dp(handleSize), 1)), 1)
+			}
+			ratio := h.versionsSplit.Ratio
+			defer func() { h.versionsDragged = h.versionsDragged || h.versionsSplit.Ratio != ratio }()
+			return h.versionsSplit.Layout(gtx,
+				func(gtx C) D {
 					return material.List(a.th, &h.versionList).Layout(gtx, extra, func(gtx C, k int) D {
 						v := len(a.mr.Versions) - 1 - k
 						for {
@@ -763,15 +772,14 @@ func (a *App) layoutHistory(gtx C) D {
 							apply = func() { a.selectVersion(v, extend) }
 						}
 						if h.versionsArrow.Clicked(gtx) {
-							apply = func() { h.versionsHidden = !h.versionsHidden }
+							// The rows that are left get their own height again.
+							apply = func() { h.versionsHidden, h.versionsDragged = !h.versionsHidden, false }
 						}
 						return a.versionRow(gtx, v)
 					})
-				}),
-				layout.Rigid(func(gtx C) D {
-					return fill(colHandle)(sized(gtx, image.Pt(gtx.Constraints.Max.X, gtx.Dp(2))))
-				}),
-				layout.Flexed(1, commits),
+				},
+				commits,
+				rowHandle,
 			)
 		},
 	)
