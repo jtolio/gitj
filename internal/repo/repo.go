@@ -3,6 +3,7 @@
 package repo
 
 import (
+	"bufio"
 	"bytes"
 	"container/heap"
 	"context"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -946,4 +948,65 @@ func (r *Repo) Content(f File) (Content, error) {
 		return Content{Notice: fmt.Sprintf("binary file (%d bytes)", len(data))}, nil
 	}
 	return Content{Text: string(data)}, nil
+}
+
+// Grep finds the lines of the files of a commit that contain word as a
+// whole word. The result holds the numbers of those lines, counted from
+// 0, by path. After limit lines it stops and reports that there are more.
+func (r *Repo) Grep(ctx context.Context, commit Hash, word string, limit int) (lines map[string][]int, more bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rev := commit.String()
+	cmd := exec.CommandContext(ctx, "git", "--git-dir", r.gitDir, "grep", "-n", "-I", "-w", "-F", "-z", "--no-color", "-e", word, rev, "--")
+	// A partial clone would otherwise download every file that it lacks.
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	r.mu.Lock()
+	if r.scratch != "" {
+		// The commits that stand for uncommitted changes are stored here.
+		cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(r.scratch, "objects"))
+	}
+	r.mu.Unlock()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+	lines = map[string][]int{}
+	// A record is "commit:path", the line number and the line, with a zero
+	// byte after each of the first two.
+	rd := bufio.NewReader(out)
+	for n := 0; ; n++ {
+		record, err := rd.ReadString('\n')
+		if err != nil {
+			break
+		}
+		parts := strings.SplitN(record, "\x00", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		if n == limit {
+			more = true
+			cancel()
+			break
+		}
+		path := strings.TrimPrefix(parts[0], rev+":")
+		if line, err := strconv.Atoi(parts[1]); err == nil {
+			lines[path] = append(lines[path], line-1)
+		}
+	}
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	switch {
+	case more || err == nil:
+		return lines, more, nil
+	case ctx.Err() != nil:
+		return nil, false, ctx.Err()
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return lines, false, nil // git grep found nothing
+	}
+	return nil, false, fmt.Errorf("git grep: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
 }

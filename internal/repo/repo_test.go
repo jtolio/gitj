@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -554,5 +555,41 @@ func TestLogWithPackedTags(t *testing.T) {
 		if want := "[{HEAD 0} {main 1} {v1 3}] [{light 3}]"; strings.Join(got, " ") != want {
 			t.Errorf("refs with all = %v: %s, want %s", all, got, want)
 		}
+	}
+}
+
+func TestGrep(t *testing.T) {
+	dir := script(t, `
+mkdir d
+printf 'open\nreopen\nto open it\n' > d/a
+printf 'a\000open' > bin
+commit base
+printf 'open again\n' > d/b
+`)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := r.Log(10, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first commit holds the file that is not committed, the last
+	// one does not. A word inside another word and a binary file do not
+	// count.
+	for i, want := range []string{"map[d/a:[0 2] d/b:[0]] false", "map[d/a:[0 2]] false"} {
+		lines, more, err := r.Grep(context.Background(), h.Commits[i].Hash, "open", 10)
+		if got := fmt.Sprint(lines, more); err != nil || got != want {
+			t.Errorf("commit %d: got %s, %v, want %s", i, got, err, want)
+		}
+	}
+	lines, more, err := r.Grep(context.Background(), h.Commits[1].Hash, "open", 1)
+	if got, want := fmt.Sprint(lines, more), "map[d/a:[0]] true"; err != nil || got != want {
+		t.Errorf("with a limit: got %s, %v, want %s", got, err, want)
+	}
+	lines, more, err = r.Grep(context.Background(), h.Commits[1].Hash, "absent", 10)
+	if len(lines) != 0 || more || err != nil {
+		t.Errorf("without a match: got %v, %v, %v", lines, more, err)
 	}
 }
