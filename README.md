@@ -127,11 +127,20 @@ A changed file is shown as a diff, side by side or combined.
 - Added and removed lines have a green or red background.
 - A line that was edited is shown once on each side, with the changed words
   marked.
-- Lines that moved, within the file or to another changed file, have a blue
-  background and an arrow beside the line number. The arrow points to the other
+- Lines that moved, within the file or to another changed file, have a magenta
+  background where they left and a cyan one where they arrived, and an arrow
+  beside the line number. The arrow points to the other
   end of the move. Hover it to see where that is, and click it to go there.
-- Unchanged lines away from a change are folded. Click a fold to open it, or
-  use "All lines | Changes" to open them all.
+- A line that was edited while it moved is a moved line with the changed words
+  marked. It counts as one when it was removed beside the old place of a moved
+  block and added beside the new place, and at least half of its words are the
+  same. Indentation is ignored.
+- Unchanged lines away from a change are folded, and so is the middle of a
+  block that moved without an edit. Click a fold to open it, or use "All lines
+  | Changes" to open them all.
+- Side by side, a removed line and an added line share a row only when the
+  added lines directly replaced the removed ones. A moved line has a row of its
+  own, with the other side empty, because its other end is elsewhere.
 - A line too long for its column continues on the rows below it. "Scroll |
   Wrap", or the `w` key, switches to one row per line, scrolled sideways with
   shift and the wheel or the arrow keys.

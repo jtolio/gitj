@@ -251,11 +251,25 @@ func (f *filePanel) rebuild() {
 	// of a fold.
 	pinned := func(lo, hi int) bool {
 		for k := lo; k < hi && len(f.threads) > 0; k++ {
-			if len(f.threads[[2]int{sideNew, f.rows[k].New}]) > 0 {
+			r := f.rows[k]
+			if len(f.threads[[2]int{sideNew, r.New}]) > 0 || r.Kind != diff.Context && len(f.threads[[2]int{sideOld, r.Old}]) > 0 {
 				return true
 			}
 		}
 		return false
+	}
+	// movedRun returns the end of the rows from i on that moved as one
+	// block without an edit.
+	movedRun := func(i int) int {
+		side := sideOld
+		if f.rows[i].Kind == diff.Insert {
+			side = sideNew
+		}
+		chip, j := f.chips[side][i], i
+		for chip != nil && j < len(f.rows) && f.chips[side][j] == chip && len(f.rows[j].OldMarks)+len(f.rows[j].NewMarks) == 0 {
+			j++
+		}
+		return j
 	}
 	for _, r := range f.rows {
 		if r.Kind != diff.Context {
@@ -294,8 +308,22 @@ func (f *filePanel) rebuild() {
 		for j < len(rows) && rows[j].Kind != diff.Context {
 			j++
 		}
+		// The middle of a block that moved without an edit is folded like
+		// unchanged lines. folds holds the number of hidden rows by the
+		// first of them.
+		folds := map[int]int{}
+		for k := i; k < j; k++ {
+			end := movedRun(k)
+			if lo, hi := k+foldContext, end-foldContext; !f.showAll && hi-lo >= minFold && !f.expanded[lo] && !pinned(lo, hi) {
+				folds[lo] = hi - lo
+			}
+			k = max(end-1, k)
+		}
 		if f.split {
-			// Deletions and insertions between edited lines share rows.
+			// A removed line and an added line share a row only when one
+			// replaced the other: the removed lines are directly followed
+			// by the added lines. A moved line has its other end elsewhere,
+			// so it has a row of its own, and so has a fold of moved lines.
 			var dels, ins []int
 			flush := func() {
 				for k := range max(len(dels), len(ins)) {
@@ -311,10 +339,20 @@ func (f *filePanel) rebuild() {
 				dels, ins = dels[:0], ins[:0]
 			}
 			for k := i; k < j; k++ {
-				switch rows[k].Kind {
-				case diff.Delete:
+				switch n := folds[k]; {
+				case n > 0:
+					flush()
+					f.vrows = append(f.vrows, vrow{old: k, new: k, fold: n})
+					k += n - 1
+				case rows[k].MovedTo != nil:
+					flush()
+					f.vrows = append(f.vrows, vrow{old: k, new: -1})
+				case rows[k].MovedFrom != nil:
+					flush()
+					f.vrows = append(f.vrows, vrow{old: -1, new: k})
+				case rows[k].Kind == diff.Delete:
 					dels = append(dels, k)
-				case diff.Insert:
+				case rows[k].Kind == diff.Insert:
 					ins = append(ins, k)
 				default:
 					flush()
@@ -323,14 +361,19 @@ func (f *filePanel) rebuild() {
 			}
 			flush()
 		} else {
-			for k := i; k < j; k++ {
-				if rows[k].Kind != diff.Insert {
-					f.vrows = append(f.vrows, vrow{old: k, new: -1})
-				}
-			}
-			for k := i; k < j; k++ {
-				if rows[k].Kind != diff.Delete {
-					f.vrows = append(f.vrows, vrow{old: -1, new: k})
+			// The old lines of the block come first, then its new lines.
+			for side, other := range [2]diff.Kind{diff.Insert, diff.Delete} {
+				for k := i; k < j; k++ {
+					switch n := folds[k]; {
+					case rows[k].Kind == other:
+					case n > 0:
+						f.vrows = append(f.vrows, vrow{old: k, new: k, fold: n})
+						k += n - 1
+					case side == sideOld:
+						f.vrows = append(f.vrows, vrow{old: k, new: -1})
+					default:
+						f.vrows = append(f.vrows, vrow{old: -1, new: k})
+					}
 				}
 			}
 		}
@@ -468,11 +511,17 @@ type mapRun struct {
 
 // mapColors returns the minimap colors of one list row.
 func (f *filePanel) mapColors(v vrow) (old, new color.NRGBA) {
-	if v.fold > 0 {
-		return
-	}
 	if v.text != nil {
 		return v.text.bar, v.text.bar // a comment thread
+	}
+	// A fold of moved lines counts for the side that the lines are on.
+	switch {
+	case v.fold > 0 && f.rows[v.old].Kind == diff.Context:
+		return
+	case v.fold > 0 && f.rows[v.old].Kind == diff.Insert:
+		v.old = -1
+	case v.fold > 0:
+		v.new = -1
 	}
 	side := func(row, side int) color.NRGBA {
 		if row < 0 {
@@ -480,7 +529,7 @@ func (f *filePanel) mapColors(v vrow) (old, new color.NRGBA) {
 		}
 		switch r := f.rows[row]; {
 		case side == sideOld && r.MovedTo != nil, side == sideNew && r.MovedFrom != nil:
-			return colMapMoved
+			return colMapMoved[side]
 		case r.Kind == diff.Change:
 			return colModified
 		case r.Kind == diff.Delete:
@@ -795,6 +844,12 @@ func (a *App) fileRow(gtx C, vi int) D {
 			pointer.CursorPointer.Add(gtx.Ops)
 			fillRect(gtx, image.Rectangle{Max: size}, colRowFold)
 			text := fmt.Sprintf("⋯ %d unchanged lines ⋯", v.fold)
+			switch f.rows[v.old].Kind {
+			case diff.Delete:
+				text = fmt.Sprintf("⋯ %d unchanged lines %s ⋯", v.fold, f.chips[sideOld][v.old].text)
+			case diff.Insert:
+				text = fmt.Sprintf("⋯ %d unchanged lines %s ⋯", v.fold, f.chips[sideNew][v.old].text)
+			}
 			return layout.Center.Layout(gtx, a.label(text, colDim).Layout)
 		})
 	case f.plain:
@@ -859,8 +914,10 @@ func (a *App) lineSpec(row, side, cols int) lineSpec {
 		s.hl = hl[line]
 	}
 	switch {
+	case moved && side == sideOld:
+		s.bg, s.marks, s.markBg = colRowMoved[side], r.OldMarks, colMarkRemoved
 	case moved:
-		s.bg = colRowMoved
+		s.bg, s.marks, s.markBg = colRowMoved[side], r.NewMarks, colMarkAdded
 	case r.Kind == diff.Delete:
 		s.bg = colRowRemoved
 	case r.Kind == diff.Insert:
@@ -975,7 +1032,7 @@ func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
 		stack := op.Offset(image.Pt(gtx.Dp(3), 0)).Push(gtx.Ops)
 		click.Layout(gtx, func(gtx C) D {
 			pointer.CursorPointer.Add(gtx.Ops)
-			a.drawText(gtx, 0, s.chip.arrow, colMapMoved)
+			a.drawText(gtx, 0, s.chip.arrow, colMapMoved[s.side])
 			return D{Size: image.Pt(f.pad-gtx.Dp(3), h)}
 		})
 		stack.Pop()

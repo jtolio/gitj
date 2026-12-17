@@ -14,6 +14,8 @@ import (
 //	"~ old => new"      edited, with changed words in brackets
 //	"< text @f:n"       deleted here, moved to line n of file f
 //	"> text @f:n"       inserted here, moved from line n of file f
+//
+// A moved line that was edited on its way has its changed words in brackets.
 func render(f *File) string {
 	var b strings.Builder
 	for _, r := range f.Rows {
@@ -22,13 +24,13 @@ func render(f *File) string {
 			fmt.Fprintf(&b, "  %s\n", f.New[r.New])
 		case Delete:
 			if r.MovedTo != nil {
-				fmt.Fprintf(&b, "< %s @%d:%d\n", f.Old[r.Old], r.MovedTo.File, r.MovedTo.Line)
+				fmt.Fprintf(&b, "< %s @%d:%d\n", bracket(f.Old[r.Old], r.OldMarks), r.MovedTo.File, r.MovedTo.Line)
 			} else {
 				fmt.Fprintf(&b, "- %s\n", f.Old[r.Old])
 			}
 		case Insert:
 			if r.MovedFrom != nil {
-				fmt.Fprintf(&b, "> %s @%d:%d\n", f.New[r.New], r.MovedFrom.File, r.MovedFrom.Line)
+				fmt.Fprintf(&b, "> %s @%d:%d\n", bracket(f.New[r.New], r.NewMarks), r.MovedFrom.File, r.MovedFrom.Line)
 			} else {
 				fmt.Fprintf(&b, "+ %s\n", f.New[r.New])
 			}
@@ -287,6 +289,71 @@ func TestMoveAcrossFiles(t *testing.T) {
 > func helper(values []int) int { @0:2
 >     return len(values) * 2 @0:3
 > } @0:4
+`)
+}
+
+func TestEditedLinesMoveWithTheirBlock(t *testing.T) {
+	a := &File{
+		Old: lines(`
+keep
+  void run() {
+    auto first = compute(input, 1);
+    auto second = compute(first, 2);
+    auto result = parent.lookup(second);
+    }
+    auto third = compute(result, 3);
+    auto fourth = compute(third, 4);
+  }
+`),
+		New: lines(`
+keep
+`),
+	}
+	b := &File{
+		Old: lines(`
+top
+bottom
+`),
+		New: lines(`
+top
+void run() {
+  auto first = compute(input, 1);
+  auto second = compute(first, 2);
+  auto result = storage->lookup(second);
+  audit(result);
+  }
+  auto third = compute(result, 3);
+  auto fourth = compute(third, 4);
+}
+bottom
+`),
+	}
+	Files([]*File{a, b})
+	// The edited line and the brace beside it belong to the move. The
+	// added line does not.
+	check(t, a, `
+  keep
+<   void run() { @1:1
+<     auto first = compute(input, 1); @1:2
+<     auto second = compute(first, 2); @1:3
+<     auto result = [parent.]lookup(second); @1:4
+<     } @1:6
+<     auto third = compute(result, 3); @1:7
+<     auto fourth = compute(third, 4); @1:8
+<   } @1:9
+`)
+	check(t, b, `
+  top
+> void run() { @0:1
+>   auto first = compute(input, 1); @0:2
+>   auto second = compute(first, 2); @0:3
+>   auto result = [storage->]lookup(second); @0:4
++   audit(result);
+>   } @0:5
+>   auto third = compute(result, 3); @0:6
+>   auto fourth = compute(third, 4); @0:7
+> } @0:8
+  bottom
 `)
 }
 

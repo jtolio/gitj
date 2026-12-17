@@ -35,7 +35,8 @@ type Move struct {
 type Row struct {
 	Kind     Kind
 	Old, New int // line numbers counted from 0, or -1 when the side is absent
-	// OldMarks and NewMarks are the changed words of a Change row.
+	// OldMarks and NewMarks are the changed words of a Change row, or of
+	// a line that was edited while it moved.
 	OldMarks, NewMarks []Mark
 	// MovedTo is set on a deleted line that reappears elsewhere, and
 	// MovedFrom on the inserted line where it reappears. MovedTo points
@@ -94,6 +95,9 @@ func Files(files []*File) {
 	for i, f := range files {
 		joinBlocks(f, matches[i])
 		f.Rows = buildRows(f, matches[i], movedTo[i], movedFrom[i])
+	}
+	pairMoved(files, movedFrom)
+	for _, f := range files {
 		f.Added, f.Removed = 0, 0
 		for _, r := range f.Rows {
 			if r.Kind == Insert || r.Kind == Change {
@@ -309,7 +313,21 @@ func buildRows(f *File, m match, movedTo, movedFrom []*Move) []Row {
 				rows = append(rows, Row{Kind: Insert, Old: -1, New: ins[ii], MovedFrom: movedFrom[ins[ii]]})
 			}
 		}
-		for _, p := range pairLines(f, dels, ins, movedTo, movedFrom) {
+		// Moved lines are not paired.
+		var dp, ip []int // positions in dels and ins
+		var old, new []string
+		for k, l := range dels {
+			if movedTo[l] == nil {
+				dp, old = append(dp, k), append(old, f.Old[l])
+			}
+		}
+		for k, l := range ins {
+			if movedFrom[l] == nil {
+				ip, new = append(ip, k), append(new, f.New[l])
+			}
+		}
+		for _, p := range pairLines(old, new) {
+			p = [2]int{dp[p[0]], ip[p[1]]}
 			flush(p[0], p[1])
 			r := Row{Kind: Change, Old: dels[p[0]], New: ins[p[1]]}
 			if f.Old[r.Old] == f.New[r.New] {
@@ -332,24 +350,24 @@ const minSimilarity = 0.5
 // Blocks with more candidate pairs than this are not searched for edits.
 const maxPairCells = 40000
 
-// pairLines chooses which deleted lines of a block were edited into which
-// inserted lines. It returns index pairs into dels and ins, in order. The
-// pairing keeps line order and maximizes the total weight of the words
-// that paired lines have in common, so that a pair sharing much text wins
-// over several pairs that share little.
-func pairLines(f *File, dels, ins []int, movedTo, movedFrom []*Move) [][2]int {
+// pairLines chooses which deleted lines were edited into which inserted
+// lines. It returns index pairs into dels and ins, in order. The pairing
+// keeps line order and maximizes the total weight of the words that paired
+// lines have in common, so that a pair sharing much text wins over several
+// pairs that share little.
+func pairLines(dels, ins []string) [][2]int {
 	if len(dels) == 0 || len(ins) == 0 || len(dels)*len(ins) > maxPairCells {
 		return nil
 	}
 	oldWords := make([][]word, len(dels))
 	oldTotal := make([]float64, len(dels))
 	for i, l := range dels {
-		oldWords[i], oldTotal[i] = words(f.Old[l])
+		oldWords[i], oldTotal[i] = words(l)
 	}
 	newWords := make([][]word, len(ins))
 	newTotal := make([]float64, len(ins))
 	for j, l := range ins {
-		newWords[j], newTotal[j] = words(f.New[l])
+		newWords[j], newTotal[j] = words(l)
 	}
 	w := len(ins) + 1
 	score := make([]float64, len(dels)*len(ins)) // 0 for lines that may not pair
@@ -358,8 +376,7 @@ func pairLines(f *File, dels, ins []int, movedTo, movedFrom []*Move) [][2]int {
 		for j := range ins {
 			s := 0.0
 			switch {
-			case movedTo[dels[i]] != nil || movedFrom[ins[j]] != nil:
-			case f.Old[dels[i]] == f.New[ins[j]]:
+			case dels[i] == ins[j]:
 				// The small bonus lets identical lines without words,
 				// such as braces, pair when nothing better competes.
 				s = oldTotal[i] + 0.01
@@ -394,6 +411,110 @@ func pairLines(f *File, dels, ins []int, movedTo, movedFrom []*Move) [][2]int {
 		pairs[l], pairs[r] = pairs[r], pairs[l]
 	}
 	return pairs
+}
+
+// pairMoved finds the lines that were edited on their way to another
+// place. Such a line was deleted beside the old place of a moved block and
+// inserted beside the new place of that block, on the same side of it. The
+// deleted and the inserted lines there are paired like the edited lines of
+// one place, ignoring indentation. A paired line becomes a moved line with
+// its changed words marked. A line that changed in nothing but its
+// indentation, and was too short to count as a move alone, has no marks.
+//
+// movedFrom holds the moved blocks to look beside. A block of a single
+// line is not one of them: it is too easily a coincidence.
+func pairMoved(files []*File, movedFrom [][]*Move) {
+	// del and ins hold, by file and line, the row of a line that was
+	// deleted or inserted without moving, or -1.
+	del, ins := make([][]int, len(files)), make([][]int, len(files))
+	for f, file := range files {
+		del[f], ins[f] = make([]int, len(file.Old)), make([]int, len(file.New))
+		for i := range del[f] {
+			del[f][i] = -1
+		}
+		for i := range ins[f] {
+			ins[f][i] = -1
+		}
+		for i, r := range file.Rows {
+			switch {
+			case r.Kind == Delete && r.MovedTo == nil:
+				del[f][r.Old] = i
+			case r.Kind == Insert && r.MovedFrom == nil:
+				ins[f][r.New] = i
+			}
+		}
+	}
+	// block returns the old place of new line j of file f, if the line and
+	// its neighbor in direction dir are part of one moved block.
+	block := func(f, j, dir int) *Move {
+		if min(j, j+dir) < 0 || max(j, j+dir) >= len(movedFrom[f]) {
+			return nil
+		}
+		m, n := movedFrom[f][j], movedFrom[f][j+dir]
+		if m == nil || n == nil || n.File != m.File || n.Line != m.Line+dir {
+			return nil
+		}
+		return m
+	}
+	for f, file := range files {
+		for j := 0; j < len(file.New); j++ {
+			if ins[f][j] < 0 {
+				continue
+			}
+			k := j
+			for k < len(file.New) && ins[f][k] >= 0 {
+				k++
+			}
+			// The candidates are the deleted lines that follow the old
+			// place of the block above, and then those that precede the old
+			// place of the block below.
+			var cands []Move
+			if m := block(f, j-1, -1); m != nil {
+				for l := m.Line + 1; l < len(del[m.File]) && del[m.File][l] >= 0; l++ {
+					cands = append(cands, Move{m.File, l})
+				}
+			}
+			if m := block(f, k, 1); m != nil {
+				l := m.Line
+				for l > 0 && del[m.File][l-1] >= 0 {
+					l--
+				}
+				for ; l < m.Line; l++ {
+					if c := (Move{m.File, l}); !slices.Contains(cands, c) {
+						cands = append(cands, c)
+					}
+				}
+			}
+			old, new := make([]string, len(cands)), make([]string, k-j)
+			for i, c := range cands {
+				old[i] = strings.TrimLeft(files[c.File].Old[c.Line], " ")
+			}
+			for i := range new {
+				new[i] = strings.TrimLeft(file.New[j+i], " ")
+			}
+			for _, p := range pairLines(old, new) {
+				c, n := cands[p[0]], j+p[1]
+				from, to := &files[c.File].Rows[del[c.File][c.Line]], &file.Rows[ins[f][n]]
+				from.MovedTo, to.MovedFrom = &Move{f, n}, &Move{c.File, c.Line}
+				del[c.File][c.Line] = -1
+				if old[p[0]] == new[p[1]] {
+					continue
+				}
+				// The marks count from the start of the whole line.
+				from.OldMarks, to.NewMarks = wordMarks(old[p[0]], new[p[1]])
+				shift(from.OldMarks, len(files[c.File].Old[c.Line])-len(old[p[0]]))
+				shift(to.NewMarks, len(file.New[n])-len(new[p[1]]))
+			}
+			j = k - 1
+		}
+	}
+}
+
+// shift moves marks n bytes to the right.
+func shift(marks []Mark, n int) {
+	for i := range marks {
+		marks[i].Start, marks[i].End = marks[i].Start+n, marks[i].End+n
+	}
 }
 
 // word is a token that counts when two lines are compared.

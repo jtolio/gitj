@@ -50,16 +50,18 @@ var (
 	colAdded        = rgb(0x73c991)
 	colDeleted      = rgb(0xf14c4c)
 
-	colRowRemoved   = rgb(0x4b1818)
-	colRowAdded     = rgb(0x1e3a1e)
-	colRowEditOld   = rgb(0x3a2a1a)
-	colRowEditNew   = rgb(0x2a3a1a)
-	colMarkRemoved  = rgb(0x8a3030)
-	colMarkAdded    = rgb(0x2f7a2f)
-	colRowMoved     = rgb(0x2a2a4a)
+	colRowRemoved  = rgb(0x4b1818)
+	colRowAdded    = rgb(0x1e3a1e)
+	colRowEditOld  = rgb(0x3a2a1a)
+	colRowEditNew  = rgb(0x2a3a1a)
+	colMarkRemoved = rgb(0x8a3030)
+	colMarkAdded   = rgb(0x2f7a2f)
+	// Moved lines have one color where they left and another where they
+	// arrived, indexed by side.
+	colRowMoved     = [2]color.NRGBA{rgb(0x3a2142), rgb(0x1b3446)}
 	colMoveChip     = rgb(0x4a4a8a)
 	colTextSelected = color.NRGBA{R: 0x4f, G: 0x8f, B: 0xe0, A: 0x70}
-	colMapMoved     = rgb(0x8080e8)
+	colMapMoved     = [2]color.NRGBA{rgb(0xc678dd), rgb(0x56b6c2)}
 	colRowAbsent    = rgb(0x191a1c)
 	colRowFold      = rgb(0x25262a)
 	colGutter       = rgb(0x6b6b6b)
