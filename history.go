@@ -173,6 +173,7 @@ func (a *App) loadHistory() error {
 				h.cursor = 0
 				a.selectCommits([]int{0}, 0)
 			case len(h.sel) > 0 && h.hist.Commits[h.sel[0]].Uncommitted:
+				a.reread = true
 				a.startReview()
 			}
 			a.initial = false

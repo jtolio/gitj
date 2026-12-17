@@ -153,6 +153,9 @@ dates, refs and message of every selected commit. With no commit selected, the
 tree shows the files at the top of the history with nothing marked, and the
 first entry says so.
 
+Selecting other commits opens the first entry again. A refresh keeps the open
+file when the selection still has it.
+
 ## The file panel
 
 A changed file is shown as a diff, side by side or combined.

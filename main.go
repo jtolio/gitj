@@ -76,6 +76,9 @@ type App struct {
 	// reload asks for the history to be read again once the merge request
 	// has been loaded, as a refresh does.
 	reload bool
+	// reread says that the next review is of the selection that is
+	// already under review, read again.
+	reread bool
 	// excludeRebase leaves out of a comparison of two versions what a
 	// rebase between them brought in.
 	excludeRebase bool
@@ -108,6 +111,9 @@ type App struct {
 // review is the comparison that the selected commits define.
 type review struct {
 	from, to repo.Hash
+	// reread says that the selection is the one of the review before,
+	// read again.
+	reread bool
 	// scope says which threads of the merge request belong to the
 	// review. commit is set for scopeCommit and version for scopeVersion.
 	// compare holds the numbers of two versions that are compared.
@@ -251,7 +257,8 @@ func viewHelp() string {
 // tip of the history.
 func (a *App) startReview() {
 	h := &a.history
-	rev := &review{from: h.hist.Tip, to: h.hist.Tip}
+	rev := &review{from: h.hist.Tip, to: h.hist.Tip, reread: a.reread}
+	a.reread = false
 	if len(h.sel) > 0 {
 		rev.to = h.hist.Commits[h.sel[0]].Hash
 		rev.from = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent
@@ -376,13 +383,13 @@ func computeDiffs(r *repo.Repo, changes []repo.Change, oldContent []*repo.Conten
 func (a *App) setReview(rev *review) {
 	a.rev, a.err = rev, nil
 	a.tree.build(rev, a.mr)
-	// The open file stays open when the new review changed it, or when
-	// the review has no changes and still has the file. Otherwise the
-	// commit details come first.
+	// A review of another selection starts at the commit details. The
+	// open file stays open only when the same selection was read again
+	// and still changes it, or has no changes and still has the file.
 	path := a.file.path
 	_, isFile := rev.files[path]
 	_, isChange := rev.changeIdx[path]
-	if !isChange && !(isFile && len(rev.changes) == 0) {
+	if !rev.reread || !isChange && !(isFile && len(rev.changes) == 0) {
 		path = infoPath
 	}
 	a.openFile(path)

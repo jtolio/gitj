@@ -297,6 +297,7 @@ func (a *App) reloadHistory() {
 		a.err = err
 		return
 	}
+	a.reread = true
 	if a.mr != nil && version >= 0 {
 		if n := len(a.mr.Versions); version >= n || compare >= n {
 			version, compare = n-1, -1
