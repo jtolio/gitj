@@ -18,40 +18,6 @@ import (
 	"github.com/jtolio/gitj/internal/nav"
 )
 
-// languageServer says how to run a language server for a language.
-type languageServer struct {
-	id string // the name of the language in the protocol
-	// commands start a server with its default settings. The first one
-	// whose program is installed is used.
-	commands [][]string
-}
-
-// languageServers holds the well-known servers by the name that the nav
-// package has for a language.
-var languageServers = map[string]languageServer{
-	"bash":       {"shellscript", [][]string{{"bash-language-server", "start"}}},
-	"c":          {"c", [][]string{{"clangd"}}},
-	"c_sharp":    {"csharp", [][]string{{"csharp-ls"}}},
-	"cpp":        {"cpp", [][]string{{"clangd"}}},
-	"dart":       {"dart", [][]string{{"dart", "language-server"}}},
-	"elixir":     {"elixir", [][]string{{"elixir-ls"}}},
-	"go":         {"go", [][]string{{"gopls"}}},
-	"java":       {"java", [][]string{{"jdtls"}}},
-	"javascript": {"javascript", [][]string{{"typescript-language-server", "--stdio"}}},
-	"kotlin":     {"kotlin", [][]string{{"kotlin-language-server"}}},
-	"lua":        {"lua", [][]string{{"lua-language-server"}}},
-	"php":        {"php", [][]string{{"intelephense", "--stdio"}}},
-	"python":     {"python", [][]string{{"pyright-langserver", "--stdio"}, {"pylsp"}}},
-	"ruby":       {"ruby", [][]string{{"ruby-lsp"}, {"solargraph", "stdio"}}},
-	"rust":       {"rust", [][]string{{"rust-analyzer"}}},
-	"scala":      {"scala", [][]string{{"metals"}}},
-	"starlark":   {"starlark", [][]string{{"starpls", "server"}}},
-	"swift":      {"swift", [][]string{{"sourcekit-lsp"}}},
-	"tsx":        {"typescriptreact", [][]string{{"typescript-language-server", "--stdio"}}},
-	"typescript": {"typescript", [][]string{{"typescript-language-server", "--stdio"}}},
-	"zig":        {"zig", [][]string{{"zls"}}},
-}
-
 // serverSet holds the language servers of this run.
 type serverSet struct {
 	mu sync.Mutex
@@ -63,9 +29,12 @@ type serverSet struct {
 	configured map[string][]string
 	running    map[string]*lsp.Server // by command and directory
 	warming    map[string]bool        // servers that are being started
+	// failed holds the commands whose server did not start, which are
+	// not tried again.
+	failed map[string]bool
 }
 
-var servers = serverSet{commands: map[string][]string{}, running: map[string]*lsp.Server{}, warming: map[string]bool{}}
+var servers = serverSet{commands: map[string][]string{}, running: map[string]*lsp.Server{}, warming: map[string]bool{}, failed: map[string]bool{}}
 
 // configure takes the [lsp "language"] sections of the config file. The
 // command of a section replaces the default one, and an empty command
@@ -78,7 +47,7 @@ func (s *serverSet) configure(conf forge.Config) error {
 			continue
 		}
 		language = strings.Trim(language, `"`)
-		if _, known := languageServers[language]; !known {
+		if _, known := lsp.Languages[language]; !known {
 			return fmt.Errorf("config file: [%s] names no language that gitj knows, see gitj -h", section)
 		}
 		for name, value := range settings {
@@ -99,13 +68,13 @@ func (s *serverSet) command(language string) []string {
 	if command, ok := s.commands[language]; ok {
 		return command
 	}
-	candidates := languageServers[language].commands
+	candidates := lsp.Languages[language].Commands
 	if command, ok := s.configured[language]; ok {
 		candidates = [][]string{command}
 	}
 	var found []string
 	for _, c := range candidates {
-		if len(c) > 0 && found == nil {
+		if len(c) > 0 && found == nil && !s.failed[strings.Join(c, " ")] {
 			if _, err := exec.LookPath(c[0]); err == nil {
 				found = c
 			}
@@ -117,13 +86,13 @@ func (s *serverSet) command(language string) []string {
 
 func serverKey(command []string, dir string) string { return strings.Join(command, " ") + "\x00" + dir }
 
-// ready reports whether the server for a command in a directory runs
-// and has read its project, so that it answers without a wait.
-func (s *serverSet) ready(command []string, dir string) bool {
+// can reports whether the server for a command in a directory runs, has
+// read its project, and says that it answers a kind of question.
+func (s *serverSet) can(command []string, dir, question string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	srv := s.running[serverKey(command, dir)]
-	return srv != nil && srv.Alive() && srv.Ready()
+	return srv != nil && srv.Alive() && srv.Can(question)
 }
 
 // server returns the running server for a command in a directory, and
@@ -156,14 +125,14 @@ func (s *serverSet) stop() {
 func lspHelp() string {
 	var b strings.Builder
 	for _, language := range slices.Sorted(func(yield func(string) bool) {
-		for l := range languageServers {
+		for l := range lsp.Languages {
 			if !yield(l) {
 				return
 			}
 		}
 	}) {
 		var commands []string
-		for _, c := range languageServers[language].commands {
+		for _, c := range lsp.Languages[language].Commands {
 			commands = append(commands, strings.Join(c, " "))
 		}
 		fmt.Fprintf(&b, "    %-12s%s\n", language, strings.Join(commands, ", or "))
@@ -184,9 +153,10 @@ type precise struct {
 // name returns the name of the server, for the labels of what it offers.
 func (p precise) name() string { return filepath.Base(p.command[0]) }
 
-// precise reports whether a language server can be asked about a name,
-// and how. It can for the new side of a review whose files are the ones
-// checked out, in a language whose server is installed.
+// precise reports whether there is a language server to ask about a
+// name, and how. There is for the new side of a review whose files are
+// the ones checked out, in a language whose server is installed. What the
+// server can answer, and whether it is ready to, is for can to say.
 func (a *App) precise(s symbol) (precise, bool) {
 	if a.rev == nil || a.rev.dir == "" || s.old {
 		return precise{}, false
@@ -200,7 +170,7 @@ func (a *App) precise(s symbol) (precise, bool) {
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(a.rev.dir, file)
 	}
-	return precise{s, a.rev.dir, file, languageServers[language].id, command}, true
+	return precise{s, a.rev.dir, file, lsp.Languages[language].ID, command}, true
 }
 
 // ask starts the server if need be and finds the position of the name
@@ -259,8 +229,9 @@ func (p precise) results(locs []lsp.Location) []nav.Result {
 	return out
 }
 
-// ready reports whether the server answers without a wait.
-func (p precise) ready() bool { return servers.ready(p.command, p.dir) }
+// can reports whether the server is ready to answer a kind of question.
+// Until it has read the project, it is not.
+func (p precise) can(question string) bool { return servers.can(p.command, p.dir, question) }
 
 // warm starts the language server for the open file, if there is one
 // and it does not run yet, so that it has read the project by the time
@@ -272,7 +243,7 @@ func (a *App) warm() {
 		path = f.newPath
 	}
 	p, ok := a.precise(symbol{path: path})
-	if !ok || f.info || p.ready() {
+	if !ok || f.info || p.can(lsp.Hovers) || p.can(lsp.Definitions) {
 		return
 	}
 	key := serverKey(p.command, p.dir)
@@ -292,6 +263,11 @@ func (a *App) warm() {
 		}
 		servers.mu.Lock()
 		delete(servers.warming, key)
+		if err != nil {
+			// The next command for the language gets its turn.
+			servers.failed[strings.Join(p.command, " ")] = true
+			clear(servers.commands)
+		}
 		servers.mu.Unlock()
 		a.apply <- func() {
 			if a.status == status {
@@ -299,6 +275,7 @@ func (a *App) warm() {
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "gitj: %s: %v\n", p.name(), err)
+				a.warm()
 			}
 		}
 		a.win.Invalidate()

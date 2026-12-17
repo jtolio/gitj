@@ -12,6 +12,7 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/op"
 
+	"github.com/jtolio/gitj/internal/lsp"
 	"github.com/jtolio/gitj/internal/nav"
 )
 
@@ -227,7 +228,7 @@ func (a *App) selectionEvent(gtx C, e pointer.Event) {
 		}
 		if sym, ok := a.symbolUnder(e.Position); ok && nav.Supported(sym.path) && e.Modifiers.Contain(key.ModShortcut) {
 			a.focus = panelFile
-			if p, ok := a.precise(sym); ok {
+			if p, ok := a.precise(sym); ok && p.can(lsp.Definitions) {
 				a.goToDefinition(p)
 			} else {
 				a.findDefinitions(sym)

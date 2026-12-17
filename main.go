@@ -31,6 +31,7 @@ import (
 
 	"github.com/jtolio/gitj/internal/diff"
 	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/lsp"
 	"github.com/jtolio/gitj/internal/nav"
 	"github.com/jtolio/gitj/internal/repo"
 )
@@ -562,9 +563,9 @@ func (a *App) key(name key.Name, shift bool) {
 		}
 	case "G", "U":
 		if s, ok := a.currentSymbol(); ok {
-			if p, ok := a.precise(s); ok && name == "G" {
+			if p, ok := a.precise(s); ok && name == "G" && p.can(lsp.Definitions) {
 				a.goToDefinition(p)
-			} else if ok {
+			} else if ok && name == "U" && p.can(lsp.References) {
 				a.findReferences(p)
 			}
 		}

@@ -22,6 +22,7 @@ import (
 	"gioui.org/x/component"
 
 	"github.com/jtolio/gitj/internal/diff"
+	"github.com/jtolio/gitj/internal/lsp"
 	"github.com/jtolio/gitj/internal/nav"
 	"github.com/jtolio/gitj/internal/repo"
 )
@@ -438,7 +439,7 @@ func (a *App) describe() {
 	ctx, post := a.start(&a.nav.hoverLook)
 	n := a.navigator(s.old)
 	p, precise := a.precise(s)
-	precise = precise && p.ready()
+	precise = precise && p.can(lsp.Hovers)
 	show := func(text []string) {
 		post(func() {
 			if a.nav.hovering && a.nav.hover == s {

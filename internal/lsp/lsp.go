@@ -16,9 +16,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Location is a position in a file.
@@ -44,12 +46,22 @@ type Server struct {
 	pending map[int]chan reply
 	// sent holds the text of each file that the server was given, by
 	// path, with the version that the text has there.
-	sent    map[string]document
-	err     error // set once the server is gone
-	ready   bool  // the server has answered a question
-	started sync.Once
-	initErr error
+	sent map[string]document
+	err  error // set once the server is gone
+	// working holds the tasks that the server says it is busy with, such
+	// as reading the project, and worked is when it last said so.
+	working map[string]bool
+	worked  time.Time
 	dir     string
+
+	// warmed is closed once the server has read the project, or has
+	// failed to, with the reason in warmErr.
+	warm    sync.Once
+	warmed  chan struct{}
+	warmErr error
+	// provides holds what the server says it can answer, by the name
+	// that the protocol has for it, such as "referencesProvider".
+	provides map[string]json.RawMessage
 }
 
 type document struct {
@@ -89,7 +101,8 @@ func Start(dir string, command []string) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Name: filepath.Base(command[0]), cmd: cmd, in: in, dir: dir,
-		pending: map[int]chan reply{}, sent: map[string]document{}}
+		pending: map[int]chan reply{}, sent: map[string]document{},
+		working: map[string]bool{}, warmed: make(chan struct{})}
 	go s.read(bufio.NewReader(out))
 	return s, nil
 }
@@ -100,12 +113,15 @@ func (s *Server) Close() {
 	s.cmd.Wait()
 }
 
-// Ready reports whether the server has answered a question. Until it
-// has read the project, a server keeps its first question waiting.
+// Ready reports whether the server has read the project, so that it
+// answers without a wait.
 func (s *Server) Ready() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ready
+	select {
+	case <-s.warmed:
+		return s.warmErr == nil
+	default:
+		return false
+	}
 }
 
 // Alive reports whether the server is still running.
@@ -165,6 +181,23 @@ func (s *Server) read(r *bufio.Reader) {
 				result, _ = json.Marshal(make([]any, len(params.Items)))
 			}
 			s.send(message{ID: m.ID, Result: result})
+		case m.Method == "$/progress":
+			// The server reports the start and the end of a task.
+			var params struct {
+				Token json.RawMessage `json:"token"`
+				Value struct {
+					Kind string `json:"kind"`
+				} `json:"value"`
+			}
+			if json.Unmarshal(m.Params, &params) == nil {
+				s.mu.Lock()
+				if s.worked = time.Now(); params.Value.Kind == "end" {
+					delete(s.working, string(params.Token))
+				} else {
+					s.working[string(params.Token)] = true
+				}
+				s.mu.Unlock()
+			}
 		case m.ID != nil:
 			id, _ := strconv.Atoi(string(m.ID))
 			s.mu.Lock()
@@ -220,11 +253,6 @@ func (s *Server) call(ctx context.Context, method string, params, result any) er
 	}
 	select {
 	case r := <-ch:
-		if method != "initialize" {
-			s.mu.Lock()
-			s.ready = true
-			s.mu.Unlock()
-		}
 		if r.err != nil || result == nil || len(r.result) == 0 {
 			return r.err
 		}
@@ -240,28 +268,104 @@ func (s *Server) call(ctx context.Context, method string, params, result any) er
 
 func uri(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
 
-// start introduces gitj to the server, once.
-func (s *Server) start(ctx context.Context) error {
-	s.started.Do(func() {
-		s.initErr = s.call(ctx, "initialize", map[string]any{
-			"processId": os.Getpid(),
-			"rootUri":   uri(s.dir),
-			"workspaceFolders": []any{
-				map[string]any{"uri": uri(s.dir), "name": filepath.Base(s.dir)},
-			},
-			"capabilities": map[string]any{
-				"textDocument": map[string]any{
-					"hover":      map[string]any{"contentFormat": []string{"plaintext", "markdown"}},
-					"definition": map[string]any{},
-					"references": map[string]any{},
-				},
-			},
-		}, nil)
-		if s.initErr == nil {
-			s.initErr = s.notify("initialized", map[string]any{})
-		}
+// quiet is how long a server has to report no task before it counts as
+// done with reading the project, and maxWarm the longest that takes.
+const (
+	quiet   = 500 * time.Millisecond
+	maxWarm = 10 * time.Minute
+)
+
+// Warm waits until the server has read the project that a file is in.
+// The first call starts that. A server answers a question before then
+// with nothing, or keeps it waiting.
+func (s *Server) Warm(ctx context.Context, path, language string) error {
+	s.warm.Do(func() {
+		go func() {
+			s.warmErr = s.prepare(path, language)
+			close(s.warmed)
+		}()
 	})
-	return s.initErr
+	select {
+	case <-s.warmed:
+		return s.warmErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// prepare introduces gitj to the server, gives it a file, and waits for it
+// to answer a question about the file and to finish its tasks.
+func (s *Server) prepare(path, language string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), maxWarm)
+	defer cancel()
+	if err := s.start(ctx); err != nil {
+		return err
+	}
+	if err := s.sync(path, language); err != nil {
+		return err
+	}
+	// What the server answers does not matter, only that it does.
+	s.call(ctx, "textDocument/hover", map[string]any{
+		"textDocument": map[string]any{"uri": uri(path)},
+		"position":     map[string]any{"line": 0, "character": 0},
+	}, nil)
+	s.mu.Lock()
+	s.worked = time.Now()
+	s.mu.Unlock()
+	for ctx.Err() == nil {
+		s.mu.Lock()
+		err, busy, idle := s.err, len(s.working) > 0, time.Since(s.worked)
+		s.mu.Unlock()
+		if err != nil || !busy && idle >= quiet {
+			return err
+		}
+		time.Sleep(quiet / 10)
+	}
+	return nil
+}
+
+// start introduces gitj to the server.
+func (s *Server) start(ctx context.Context) error {
+	var result struct {
+		Capabilities map[string]json.RawMessage `json:"capabilities"`
+	}
+	err := s.call(ctx, "initialize", map[string]any{
+		"processId": os.Getpid(),
+		"rootUri":   uri(s.dir),
+		"workspaceFolders": []any{
+			map[string]any{"uri": uri(s.dir), "name": filepath.Base(s.dir)},
+		},
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{
+				"hover":      map[string]any{"contentFormat": []string{"plaintext", "markdown"}},
+				"definition": map[string]any{},
+				"references": map[string]any{},
+			},
+			"window": map[string]any{"workDoneProgress": true},
+		},
+	}, &result)
+	if err != nil {
+		return err
+	}
+	s.provides = result.Capabilities
+	return s.notify("initialized", map[string]any{})
+}
+
+// The questions that a server may be able to answer.
+const (
+	Definitions = "definitionProvider"
+	References  = "referencesProvider"
+	Hovers      = "hoverProvider"
+)
+
+// Can reports whether the server, once it is ready, says that it can
+// answer a kind of question.
+func (s *Server) Can(question string) bool {
+	if !s.Ready() {
+		return false
+	}
+	provider := string(s.provides[question])
+	return provider != "" && provider != "false" && provider != "null"
 }
 
 // sync gives the server the text of a file as it is on disk now. A
@@ -281,20 +385,21 @@ func (s *Server) sync(path, language string) error {
 	doc = document{text, doc.version + 1}
 	s.sent[path] = doc
 	s.mu.Unlock()
-	if !known {
-		return s.notify("textDocument/didOpen", map[string]any{
-			"textDocument": map[string]any{"uri": uri(path), "languageId": language, "version": doc.version, "text": text},
-		})
+	if known {
+		// Not every server takes a change of the whole text, so the
+		// file is given anew.
+		if err := s.notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri(path)}}); err != nil {
+			return err
+		}
 	}
-	return s.notify("textDocument/didChange", map[string]any{
-		"textDocument":   map[string]any{"uri": uri(path), "version": doc.version},
-		"contentChanges": []any{map[string]any{"text": text}},
+	return s.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{"uri": uri(path), "languageId": language, "version": doc.version, "text": text},
 	})
 }
 
 // ask sends a request about a position in a file of the given language.
 func (s *Server) ask(ctx context.Context, method string, at Location, language string, extra map[string]any, result any) error {
-	if err := s.start(ctx); err != nil {
+	if err := s.Warm(ctx, at.Path, language); err != nil {
 		return err
 	}
 	if err := s.sync(at.Path, language); err != nil {
@@ -352,7 +457,10 @@ func locations(raw json.RawMessage) ([]Location, error) {
 		if err != nil || u.Scheme != "file" {
 			continue // a place that is not a file cannot be shown
 		}
-		out = append(out, Location{u.Path, start.Line, start.Character})
+		// Some servers name a place twice, with its path in two forms.
+		if at := (Location{filepath.Clean(u.Path), start.Line, start.Character}); !slices.Contains(out, at) {
+			out = append(out, at)
+		}
 	}
 	return out, nil
 }
@@ -375,13 +483,6 @@ func (s *Server) References(ctx context.Context, at Location, language string) (
 		return nil, err
 	}
 	return locations(raw)
-}
-
-// Warm starts the server on a file and waits until it answers, so that
-// later questions are answered without that wait.
-func (s *Server) Warm(ctx context.Context, path, language string) error {
-	_, err := s.Hover(ctx, Location{Path: path}, language)
-	return err
 }
 
 // Hover returns what the server says about the name at a position, as
@@ -427,3 +528,39 @@ func contents(raw json.RawMessage) (string, error) {
 	}
 	return "", errors.New("unknown hover contents")
 }
+
+// Language says how to run a language server for a language.
+type Language struct {
+	ID string // the name of the language in the protocol
+	// Commands start a server with its default settings. The first one
+	// whose program is installed is used.
+	Commands [][]string
+}
+
+// Languages holds the well-known servers by the name that the nav
+// package has for a language. The tests of this package ask each of
+// them about a small project, and a server is listed here only once it
+// has passed.
+var Languages = map[string]Language{
+	"bash":       {"shellscript", [][]string{{"bash-language-server", "start"}}},
+	"c":          {"c", [][]string{{"clangd"}}},
+	"cpp":        {"cpp", [][]string{{"clangd"}}},
+	"dart":       {"dart", [][]string{{"dart", "language-server"}}},
+	"go":         {"go", [][]string{{"gopls"}}},
+	"java":       {"java", [][]string{{"jdtls"}}},
+	"javascript": {"javascript", typescript},
+	"lua":        {"lua", [][]string{{"lua-language-server"}}},
+	"php":        {"php", [][]string{{"intelephense", "--stdio"}}},
+	"python":     {"python", [][]string{{"pyright-langserver", "--stdio"}, {"pylsp"}}},
+	"ruby":       {"ruby", [][]string{{"ruby-lsp"}, {"solargraph", "stdio"}}},
+	"rust":       {"rust", [][]string{{"rust-analyzer"}}},
+	"starlark":   {"starlark", [][]string{{"starpls", "server"}}},
+	"swift":      {"swift", [][]string{{"sourcekit-lsp"}}},
+	"tsx":        {"typescriptreact", typescript},
+	"typescript": {"typescript", typescript},
+	"zig":        {"zig", [][]string{{"zls"}}},
+}
+
+// typescript-language-server works with the TypeScript of a project up
+// to version 6. From version 7 on, the compiler is a server itself.
+var typescript = [][]string{{"typescript-language-server", "--stdio"}, {"tsc", "--lsp", "--stdio"}}

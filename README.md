@@ -254,20 +254,48 @@ gitj runs a server when all of these hold:
 
 - A server for the language of the file is installed. gitj looks for the
   well-known one of each language on `PATH` and starts it with its default
-  settings: `gopls` for Go, `clangd` for C and C++, `rust-analyzer`,
-  `pyright-langserver` or `pylsp`, `typescript-language-server`, and others
-  that `gitj -h` lists.
+  settings. The table below lists them.
 - The files of the newest selected commit are the files on disk. That is the
   top row of uncommitted changes, or HEAD while nothing is uncommitted. A
   server reads files from disk, so it cannot answer for other commits. To
   review a merge request with a server, check out its branch.
 - The name is on the new side of the diff.
 
-The server starts on the first question for its language and stops when gitj
-exits. The first answer of a large project can take a while, and "asking
-gopls…" shows beside the history header meanwhile. A server answers as well
-as it understands the build: clangd, for example, lists references across
-files only with a `compile_commands.json`.
+The server starts when a file of its language opens, and stops when gitj
+exits. "starting gopls…" shows beside the history header until the server
+has read the project. Until then the menu has no entries for it, and the box
+under the pointer shows the definitions by name. An entry is there only for
+what the server says it can answer.
+
+| Language | Server |
+|---|---|
+| Bash | `bash-language-server start` |
+| C, C++ | `clangd` |
+| Dart | `dart language-server` |
+| Go | `gopls` |
+| Java | `jdtls` |
+| JavaScript, TypeScript, TSX | `typescript-language-server --stdio`, or `tsc --lsp --stdio` |
+| Lua | `lua-language-server` |
+| PHP | `intelephense --stdio` |
+| Python | `pyright-langserver --stdio`, or `pylsp` |
+| Ruby | `ruby-lsp`, or `solargraph stdio` |
+| Rust | `rust-analyzer` |
+| Starlark | `starpls server` |
+| Swift | `sourcekit-lsp` |
+| Zig | `zls` |
+
+Where a language has two, gitj runs the first that is installed, and the
+second when the first does not start. `typescript-language-server` needs the
+TypeScript of the project to be older than version 7, and `tsc` is a server
+from version 7 on.
+
+A server answers as well as it understands the build. Without a
+`compile_commands.json`, clangd lists the references in one file only, and
+without a build of the project, sourcekit-lsp lists none.
+
+A server may write files below the directory that it runs in, which is the
+worktree: rust-analyzer builds into `target`, clangd keeps an index in
+`.cache`, and ruby-lsp installs gems into `.ruby-lsp`.
 
 After files change on disk, "Refresh" reads them again. Until then the lines
 that gitj shows and the lines that the server reads can differ.
@@ -411,6 +439,16 @@ go test ./...
 
 The tests of `internal/repo` and of `rebase.go` create repositories with the
 `git` command.
+
+The tests of `internal/lsp` ask each language server about a small project,
+and skip a server that is not installed. Those of `typescript-language-server`
+need a directory with TypeScript 5 or 6 in it:
+
+```
+GITJ_TEST_TYPESCRIPT_5=/path/to/node_modules
+```
+
+A server is in the table above only once its test has passed.
 
 The GitLab backend has a test against a real merge request. It runs when these
 are set:
