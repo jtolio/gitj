@@ -176,7 +176,9 @@ A changed file is shown as a diff, side by side or combined.
   own, with the other side empty, because its other end is elsewhere.
 - A line too long for its column continues on the rows below it. "Scroll |
   Wrap", or the `w` key, switches to one row per line, scrolled sideways with
-  shift and the wheel or the arrow keys.
+  the scrollbar below the code, shift and the wheel, or the arrow keys. Side
+  by side, both sides scroll together. Scrolling stops at the end of the
+  longest line.
 - The strip beside the scrollbar shows where the changes are in the file. Click
   or drag in it to scroll.
 - Drag over code to select it, and ctrl-C to copy. In the side-by-side view a

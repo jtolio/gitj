@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jtolio/gitj/internal/diff"
@@ -16,6 +17,7 @@ func TestMovedLinesFold(t *testing.T) {
 		rows = append(rows, diff.Row{Kind: diff.Delete, Old: 2 + i, New: -1, MovedTo: &diff.Move{File: 1, Line: 40 + i}})
 	}
 	rows = append(rows, diff.Row{Old: 14, New: 2}, diff.Row{Old: 15, New: 3})
+	lines := make([]string, 16)
 	folds := func(f *filePanel) (out []int) {
 		f.chips = moveChips(rev, 0, f.rows)
 		f.rebuild()
@@ -25,7 +27,7 @@ func TestMovedLinesFold(t *testing.T) {
 		return out
 	}
 	for _, split := range []bool{false, true} {
-		f := &filePanel{rows: rows, split: split, fold: true, expanded: map[int]bool{}}
+		f := &filePanel{rows: rows, old: lines, new: lines, split: split, fold: true, expanded: map[int]bool{}}
 		// Three lines stay at each end of the block, and six are hidden.
 		if got, want := folds(f), []int{0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0}; !equalInts(got, want) {
 			t.Errorf("split %v: folds %v, want %v", split, got, want)
@@ -37,7 +39,7 @@ func TestMovedLinesFold(t *testing.T) {
 		// either side of it are too few to hide.
 		edited := append([]diff.Row(nil), rows...)
 		edited[8].OldMarks = []diff.Mark{{Start: 0, End: 1}}
-		f = &filePanel{rows: edited, split: split, fold: true, expanded: map[int]bool{}}
+		f = &filePanel{rows: edited, old: lines, new: lines, split: split, fold: true, expanded: map[int]bool{}}
 		if got := folds(f); !equalInts(got, make([]int, len(rows))) {
 			t.Errorf("split %v, with an edited line: folds %v, want none", split, got)
 		}
@@ -58,7 +60,8 @@ func TestMovedLinesHaveTheirOwnRows(t *testing.T) {
 		{Kind: diff.Insert, Old: -1, New: 3, MovedFrom: &diff.Move{File: 1, Line: 7}},
 		{Old: 5, New: 4},
 	}
-	f := &filePanel{rows: rows, split: true, fold: true, expanded: map[int]bool{}}
+	lines := make([]string, 6)
+	f := &filePanel{rows: rows, old: lines, new: lines, split: true, fold: true, expanded: map[int]bool{}}
 	f.rebuild()
 	var got [][2]int
 	for _, v := range f.vrows {
@@ -85,4 +88,29 @@ func equalInts(a, b []int) bool {
 		}
 	}
 	return true
+}
+
+func TestMaxScrollX(t *testing.T) {
+	// The longer line is on the old side. Characters are 10 pixels wide,
+	// and a side has one line number column of two characters.
+	rows := []diff.Row{{Kind: diff.Change, Old: 0, New: 0}}
+	old, new := []string{strings.Repeat("x", 100)}, []string{"short"}
+	for _, test := range []struct {
+		split, wrap bool
+		want        int
+	}{
+		{split: false, want: 0},              // 1010 pixels of code fit in the 1040 beside two number columns
+		{split: true, want: 1010 - 500 + 20}, // both sides scroll over the longer line
+		{split: true, wrap: true, want: 0},
+	} {
+		f := &filePanel{rows: rows, old: old, new: new, split: test.split, wrap: test.wrap,
+			digits: 1, advance: 10, rowWidth: 1000, expanded: map[int]bool{}}
+		if !test.split {
+			f.rowWidth = 1100
+		}
+		f.rebuild()
+		if got := f.maxScrollX(); got != test.want {
+			t.Errorf("split %v, wrap %v: %d, want %d", test.split, test.wrap, got, test.want)
+		}
+	}
 }

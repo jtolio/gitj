@@ -82,9 +82,14 @@ type filePanel struct {
 	minimap []mapRun
 	mapTag  bool
 	list    widget.List
-	scrollX int // horizontal scroll in pixels
-	clicks  map[int]*widget.Clickable
-	clicked int // key of the element clicked in this frame, or -1
+	// scrollX is the horizontal scroll in pixels, which both sides share.
+	// lineCols is the length in characters of the longest line that the
+	// rows show, and hbar the scrollbar that moves over it.
+	scrollX  int
+	lineCols int
+	hbar     widget.Scrollbar
+	clicks   map[int]*widget.Clickable
+	clicked  int // key of the element clicked in this frame, or -1
 
 	sel selection
 	// pressedRow and pressedAt are the list row and the time of the last
@@ -135,7 +140,7 @@ func (a *App) openFile(name string) {
 		f.scrollX = 0
 	}
 	*f = filePanel{path: name, title: name, split: f.split, fold: f.fold, wrap: f.wrap,
-		toggle: f.toggle, foldToggle: f.foldToggle, wrapToggle: f.wrapToggle, list: f.list, scrollX: f.scrollX,
+		toggle: f.toggle, foldToggle: f.foldToggle, wrapToggle: f.wrapToggle, list: f.list, scrollX: f.scrollX, hbar: f.hbar,
 		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.placedRows,
 		expanded: map[int]bool{}}
 	if name == "" || a.rev == nil {
@@ -400,8 +405,13 @@ func (f *filePanel) rebuild() {
 			}
 		}
 	}
-	f.minimap = f.minimap[:0]
+	f.minimap, f.lineCols = f.minimap[:0], 0
 	for vi, v := range f.vrows {
+		for side := range 2 {
+			if text, ok := f.lineText(v, side); ok {
+				f.lineCols = max(f.lineCols, utf8.RuneCountInString(text[:min(len(text), maxLineBytes)]))
+			}
+		}
 		old, new := f.mapColors(v)
 		if old.A == 0 && new.A == 0 {
 			continue
@@ -457,17 +467,32 @@ func (f *filePanel) setWrap(wrap bool) {
 	f.scrollTo(f.find(row, side))
 }
 
-// wrapRows gives every code row as many list rows as its lines need at
-// the width of a column.
-func (f *filePanel) wrapRows() {
-	// The columns that fit: the width of one side less its line numbers.
-	width, numbers := f.rowWidth, f.cols()
+// codeWidth returns the width in pixels that a row has for the code of
+// one side: the width of the side less its line numbers.
+func (f *filePanel) codeWidth() float32 {
+	width := f.rowWidth
 	if f.split && !f.plain {
 		width /= 2
 	}
+	return float32(width) - f.codeX(f.cols(), f.advance)
+}
+
+// maxScrollX returns how far the code scrolls sideways: until the end of
+// the longest line, and the cell after it that stands for the line break,
+// is at the right edge.
+func (f *filePanel) maxScrollX() int {
+	if f.wrap || f.rowWidth == 0 {
+		return 0
+	}
+	return max(int(float32(f.lineCols+1)*f.advance-f.codeWidth()), 0)
+}
+
+// wrapRows gives every code row as many list rows as its lines need at
+// the width of a column.
+func (f *filePanel) wrapRows() {
 	f.wrapCols = 80
 	if f.advance > 0 && f.rowWidth > 0 {
-		f.wrapCols = max(int((float32(width)-f.codeX(numbers, f.advance))/f.advance)-1, 20)
+		f.wrapCols = max(int(f.codeWidth()/f.advance)-1, 20)
 	}
 	code := f.vrows
 	f.vrows = nil
@@ -626,9 +651,7 @@ func (f *filePanel) key(name key.Name, cell cellMetrics) {
 	case key.NameLeftArrow, "H":
 		f.scrollX = max(f.scrollX-int(8*cell.advance), 0)
 	case key.NameRightArrow, "L":
-		if !f.wrap {
-			f.scrollX += int(8 * cell.advance)
-		}
+		f.scrollX = min(f.scrollX+int(8*cell.advance), f.maxScrollX())
 	case key.NameHome:
 		f.scrollTo(0)
 	case key.NameEnd:
@@ -787,27 +810,44 @@ func (a *App) layoutFileBody(gtx C) D {
 				for {
 					ev, ok := gtx.Event(pointer.Filter{Target: f,
 						Kinds:   pointer.Scroll | pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel,
-						ScrollX: pointer.ScrollRange{Min: -f.scrollX, Max: 1 << 20}})
+						ScrollX: pointer.ScrollRange{Min: -f.scrollX, Max: f.maxScrollX() - f.scrollX}})
 					if !ok {
 						break
 					}
 					if e, ok := ev.(pointer.Event); ok {
 						if e.Kind == pointer.Scroll {
-							if !f.wrap {
-								f.scrollX = max(f.scrollX+int(e.Scroll.X), 0)
-							}
+							f.scrollX += int(e.Scroll.X)
 						} else {
 							a.selectionEvent(gtx, e)
 						}
 					}
 				}
 				a.scrollSelection(gtx, size)
+				// A narrower panel or shorter lines leave less to scroll over.
+				f.scrollX = min(max(f.scrollX, 0), f.maxScrollX())
 				return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
 			}
-			if f.plain {
-				return list(gtx)
+			// One scrollbar below the code scrolls it sideways, in the
+			// side-by-side view both sides together. Flex lays it out
+			// before the list, which then shows the position it was
+			// dragged to.
+			hbar := func(gtx C) D {
+				if f.maxScrollX() == 0 {
+					return D{}
+				}
+				content := float32(f.maxScrollX()) + f.codeWidth()
+				start := float32(f.scrollX) / content
+				d := material.Scrollbar(a.th, &f.hbar).Layout(gtx, layout.Horizontal, start, start+f.codeWidth()/content)
+				f.scrollX += int(f.hbar.ScrollDistance() * content)
+				return d
 			}
-			return layout.Flex{}.Layout(gtx, layout.Flexed(1, list), layout.Rigid(a.layoutMinimap))
+			code := func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Flexed(1, list), layout.Rigid(hbar))
+			}
+			if f.plain {
+				return code(gtx)
+			}
+			return layout.Flex{}.Layout(gtx, layout.Flexed(1, code), layout.Rigid(a.layoutMinimap))
 		}
 	}
 }
