@@ -563,7 +563,8 @@ Keys:
   c                       switch between all files and changed files
   b                       show or hide the commits of merged branches
   m                       comment on the line where the selection ends (merge request)
-  r, F5                   reload the commits from disk, and the merge request and its comments
+  r, F5                   reload the commits and the uncommitted changes from disk, and the
+                          merge request and its comments
   Escape                  clear the commit selection
   ?                       show this list, any key or click closes it
 `
@@ -575,10 +576,11 @@ func main() {
 	flag.Usage = func() {
 		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision or merge request]...
 
-Shows the repository in the current directory, or at the given path. With
-a revision, such as a hash, a branch name or HEAD~10, the history starts
-at that commit and the commit is selected. Further revisions add their
-history, as in "gitj origin/main fork/topic topic".
+Shows the repository in the current directory, or at the given path, with
+its staged and its unstaged changes as rows above HEAD. With a revision,
+such as a hash, a branch name or HEAD~10, the history starts at that commit
+and the commit is selected. Further revisions add their history, as in
+"gitj origin/main fork/topic topic".
 
 With a merge request, gitj fetches it and shows its commits, its
 description and its comment threads, and comments can be written. A merge
@@ -611,14 +613,25 @@ removes it on exit. In a repository of another project, gitj refuses.
 		}
 	}
 	// temp is the directory of a repository that exists only for this
-	// run. Every way out removes it.
+	// run. Every way out removes it, and the temporary files of the
+	// repository.
 	temp := ""
+	var r *repo.Repo
 	exit := func(code int) {
+		if r != nil {
+			r.Close()
+		}
 		if temp != "" {
 			os.RemoveAll(temp)
 		}
 		os.Exit(code)
 	}
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		<-interrupt
+		exit(1)
+	}()
 	fail := func(err error) {
 		fmt.Fprintln(os.Stderr, "gitj:", err)
 		exit(1)
@@ -634,18 +647,13 @@ removes it on exit. In a repository of another project, gitj refuses.
 		}
 	}
 	takeRef(func(arg string) bool { return strings.Contains(arg, "://") })
-	r, err := repo.Open(path)
+	var err error
+	r, err = repo.Open(path)
 	if err != nil && strings.Contains(ref, "://") {
 		// A URL says where the merge request is, so it needs no repository
 		// to be at hand. It is fetched into a temporary one.
 		fmt.Fprintf(os.Stderr, "gitj: %s is not a repository, using a temporary one\n", path)
 		temp, r, err = tempRepo()
-		interrupt := make(chan os.Signal, 1)
-		signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		go func() {
-			<-interrupt
-			exit(1)
-		}()
 	}
 	if err != nil {
 		fail(err)

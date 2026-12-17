@@ -445,6 +445,16 @@ func (a *App) infoRows(cols int) []*textRow {
 		if i > 0 {
 			add()
 		}
+		row, ok := a.history.rowOf[hash]
+		if ok && a.history.hist.Commits[row].Uncommitted {
+			add(seg(strings.TrimSpace(d.Message), colModified))
+			add()
+			for _, line := range wrap("These changes are not committed. gitj shows them as a commit that it keeps outside of the "+
+				"repository until it exits. \"Refresh\" reads them again.", cols) {
+				add(seg(line, colFg))
+			}
+			continue
+		}
 		add(seg("commit "+d.Hash.String(), colModified))
 		for _, p := range d.Parents {
 			field("Parent:", p.String())
@@ -454,7 +464,7 @@ func (a *App) infoRows(cols int) []*textRow {
 		field("Committer:", fmt.Sprintf("%s <%s>", d.Committer.Name, d.Committer.Email))
 		field("Committed:", d.Committer.When.Format(date))
 		// The branches and tags that point at the commit.
-		if row, ok := a.history.rowOf[hash]; ok {
+		if ok {
 			var refs []string
 			for _, ref := range a.history.hist.Commits[row].Refs {
 				if ref.Kind != repo.RefForge {

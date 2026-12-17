@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -63,6 +64,9 @@ type Commit struct {
 	Email       string // of the author
 	When        time.Time
 	Refs        []Ref
+	// Uncommitted marks a commit that stands for changes of the worktree.
+	// It exists only while the repository is open.
+	Uncommitted bool
 }
 
 // History is a commit list in display order, children before parents.
@@ -76,6 +80,9 @@ type History struct {
 	Mainline int
 	// Truncated reports that older commits exist beyond the load limit.
 	Truncated bool
+	// Warning is why the uncommitted changes are missing from the history,
+	// or nil.
+	Warning error
 }
 
 // Repo is safe for use by several goroutines. Calls run one at a time.
@@ -84,6 +91,22 @@ type Repo struct {
 	r    *git.Repository
 	st   *storage
 	path string
+	// worktree is the directory of the checked out files, or empty for a
+	// bare repository. gitDir holds its index, and objects is the object
+	// directory of the repository.
+	worktree, gitDir, objects string
+	// scratch is a temporary directory for the commits that stand for
+	// uncommitted changes, or empty before the first of them.
+	scratch string
+}
+
+// Close removes the temporary files of the repository.
+func (r *Repo) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.scratch != "" {
+		os.RemoveAll(r.scratch)
+	}
 }
 
 // Path returns the path that the repository was opened with.
@@ -153,49 +176,53 @@ func (r *Repo) Resolves(rev string) bool {
 }
 
 func Open(path string) (*Repo, error) {
-	gitDir, commonDir, err := findGitDir(path)
+	worktree, gitDir, commonDir, err := findGitDir(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	var fs billy.Filesystem = osfs.New(gitDir)
+	objects := filepath.Join(gitDir, "objects")
 	if commonDir != "" {
 		// A linked worktree keeps HEAD in its own directory and the
 		// objects and branches in the directory of the main repository.
 		fs = dotgit.NewRepositoryFilesystem(fs, osfs.New(commonDir))
+		objects = filepath.Join(commonDir, "objects")
 	}
-	st := &storage{filesystem.NewStorage(fs, cache.NewObjectLRUDefault())}
+	st := &storage{Storage: filesystem.NewStorage(fs, cache.NewObjectLRUDefault())}
 	// The worktree is not passed on, because only history is read.
 	r, err := git.Open(st, nil)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &Repo{r: r, st: st, path: path}, nil
+	return &Repo{r: r, st: st, path: path, worktree: worktree, gitDir: gitDir, objects: objects}, nil
 }
 
 // findGitDir returns the Git directory of the repository that path is
 // in: path itself for a bare repository, or the .git of path or of the
-// nearest directory above it. For a linked worktree, commonDir is the Git
-// directory of the main repository, and otherwise it is empty.
-func findGitDir(path string) (gitDir, commonDir string, err error) {
+// nearest directory above it. worktree is the directory that holds the
+// .git, or empty for a bare repository. For a linked worktree, commonDir
+// is the Git directory of the main repository, and otherwise it is empty.
+func findGitDir(path string) (worktree, gitDir, commonDir string, err error) {
 	dir, err := filepath.Abs(path)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	for {
 		dot := filepath.Join(dir, ".git")
 		if info, err := os.Stat(dot); err == nil && info.IsDir() {
-			gitDir = dot
+			gitDir, worktree = dot, dir
 		} else if err == nil {
 			// A worktree or a submodule has a file that names the directory.
 			data, err := os.ReadFile(dot)
 			if err != nil {
-				return "", "", err
+				return "", "", "", err
 			}
 			target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
 			if !ok {
-				return "", "", fmt.Errorf("%s does not name a Git directory", dot)
+				return "", "", "", fmt.Errorf("%s does not name a Git directory", dot)
 			}
 			gitDir = absFrom(dir, target)
+			worktree = dir
 		} else if isGitDir(dir) {
 			gitDir = dir
 		}
@@ -204,14 +231,14 @@ func findGitDir(path string) (gitDir, commonDir string, err error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", "", git.ErrRepositoryNotExists
+			return "", "", "", git.ErrRepositoryNotExists
 		}
 		dir = parent
 	}
 	if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
 		commonDir = absFrom(gitDir, strings.TrimSpace(string(data)))
 	}
-	return gitDir, commonDir, nil
+	return worktree, gitDir, commonDir, nil
 }
 
 // absFrom resolves a path that may be relative to dir.
@@ -246,6 +273,106 @@ var ignoredExtensions = []string{"worktreeConfig", "preciousObjects", "partialCl
 // ignored extensions.
 type storage struct {
 	*filesystem.Storage
+	// scratch holds objects that are not written to the repository, or
+	// is nil.
+	scratch *filesystem.ObjectStorage
+}
+
+func (s *storage) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
+	obj, err := s.Storage.EncodedObject(t, h)
+	if err == plumbing.ErrObjectNotFound && s.scratch != nil {
+		return s.scratch.EncodedObject(t, h)
+	}
+	return obj, err
+}
+
+// uncommitted writes the changes of the worktree as commits and returns
+// them, newest first: the unstaged changes, with the untracked files that
+// are not ignored, on top of the staged changes on top of head. A part
+// without changes has no commit. While the index holds a conflict, the
+// staged changes are not a tree, and one commit holds all changes.
+//
+// The commits and their files go to the scratch directory, and the index
+// is read from a copy, so the repository is not written to. A commit
+// depends on its content and on head only, so it keeps its hash for as
+// long as the changes stay the same.
+func (r *Repo) uncommitted(head *object.Commit) ([]Hash, error) {
+	if r.worktree == "" {
+		return nil, nil
+	}
+	if r.scratch == "" {
+		dir, err := os.MkdirTemp("", "gitj-")
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Mkdir(filepath.Join(dir, "objects"), 0o700); err != nil {
+			return nil, err
+		}
+		r.scratch = dir
+		r.st.scratch = filesystem.NewObjectStorage(dotgit.New(osfs.New(dir)), cache.NewObjectLRUDefault())
+	}
+	index := filepath.Join(r.scratch, "index")
+	switch data, err := os.ReadFile(filepath.Join(r.gitDir, "index")); {
+	case errors.Is(err, os.ErrNotExist):
+		os.Remove(index)
+	case err != nil:
+		return nil, err
+	default:
+		if err := os.WriteFile(index, data, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	date := fmt.Sprintf("@%d +0000", head.Committer.When.Unix())
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = r.worktree
+		cmd.Env = append(os.Environ(),
+			"GIT_INDEX_FILE="+index,
+			"GIT_OBJECT_DIRECTORY="+filepath.Join(r.scratch, "objects"),
+			"GIT_ALTERNATE_OBJECT_DIRECTORIES="+r.objects,
+			"GIT_AUTHOR_NAME=gitj", "GIT_AUTHOR_EMAIL=gitj", "GIT_AUTHOR_DATE="+date,
+			"GIT_COMMITTER_NAME=gitj", "GIT_COMMITTER_EMAIL=gitj", "GIT_COMMITTER_DATE="+date)
+		out, err := cmd.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			errors.As(err, &exit)
+			if exit != nil {
+				err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+			}
+			return "", fmt.Errorf("git %s: %w", args[0], err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	var commits []Hash
+	parent, parentTree := head.Hash, head.TreeHash.String()
+	commit := func(tree, subject string) error {
+		if tree == parentTree {
+			return nil
+		}
+		out, err := run("commit-tree", tree, "-p", parent.String(), "-m", subject)
+		if err != nil {
+			return err
+		}
+		parent, parentTree = plumbing.NewHash(out), tree
+		commits = append([]Hash{parent}, commits...)
+		return nil
+	}
+	subject := "Uncommitted changes"
+	// An index with a conflict cannot be written as a tree.
+	if tree, err := run("write-tree"); err == nil {
+		subject = "Unstaged changes"
+		if err := commit(tree, "Staged changes"); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := run("add", "--all"); err != nil {
+		return nil, err
+	}
+	tree, err := run("write-tree")
+	if err != nil {
+		return nil, err
+	}
+	return commits, commit(tree, subject)
 }
 
 func (s *storage) Config() (*config.Config, error) {
@@ -271,7 +398,8 @@ func (s *storage) Config() (*config.Config, error) {
 
 // Log loads the limit most recent commits reachable from a starting point.
 // With an empty rev that is HEAD and the mainline branch (main or master),
-// and the mainline is that branch. Otherwise it is the revision rev, such
+// and the mainline is that branch. The uncommitted changes of the worktree
+// are then commits above HEAD, see uncommitted. Otherwise it is the revision rev, such
 // as a hash or HEAD~10, and the mainline is its first-parent chain. With
 // all set, every ref is a starting point too. So is every commit that
 // extra names, as a hash or as another revision, and that the repository
@@ -387,7 +515,27 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 			return nil, err
 		}
 	}
+	// The uncommitted changes are the top of the history, and of the
+	// mainline when HEAD is its tip.
 	var picked []*object.Commit
+	var warning error
+	uncommitted := map[Hash]bool{}
+	if rev == "" {
+		var hashes []Hash
+		hashes, warning = r.uncommitted(loaded[head.Hash()])
+		for _, h := range hashes {
+			c, err := r.r.CommitObject(h)
+			if err != nil {
+				return nil, fmt.Errorf("read commit %s: %w", h, err)
+			}
+			loaded[h], uncommitted[h] = c, true
+			picked = append(picked, c)
+		}
+		if len(hashes) > 0 && mainline == head.Hash() {
+			mainline = hashes[0]
+		}
+	}
+	limit += len(picked) // the uncommitted changes do not count
 	for queue.Len() > 0 && len(picked) < limit {
 		c := heap.Pop(queue).(*object.Commit)
 		picked = append(picked, c)
@@ -425,19 +573,20 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 			stack = append(stack, picked[i])
 		}
 	}
-	hist := &History{Tip: tip, Mainline: -1, Truncated: truncated}
+	hist := &History{Tip: tip, Mainline: -1, Truncated: truncated, Warning: warning}
 	row := map[Hash]int{}
 	for len(stack) > 0 {
 		c := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		row[c.Hash] = len(hist.Commits)
 		out := &Commit{
-			Hash:    c.Hash,
-			Subject: subject(c.Message),
-			Author:  c.Author.Name,
-			Email:   c.Author.Email,
-			When:    c.Author.When,
-			Refs:    refs[c.Hash],
+			Hash:        c.Hash,
+			Subject:     subject(c.Message),
+			Author:      c.Author.Name,
+			Email:       c.Author.Email,
+			When:        c.Author.When,
+			Refs:        refs[c.Hash],
+			Uncommitted: uncommitted[c.Hash],
 		}
 		if len(c.ParentHashes) > 0 {
 			out.FirstParent = c.ParentHashes[0]

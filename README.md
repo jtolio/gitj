@@ -63,7 +63,7 @@ Flags come before the other arguments.
 
 | Command | Shows |
 |---|---|
-| `gitj` | the repository in the current directory, from HEAD, with the top commit selected |
+| `gitj` | the repository in the current directory, from HEAD and its uncommitted changes, with the top row selected |
 | `gitj path/to/repo` | another repository |
 | `gitj HEAD~10` | the history from that commit, with the commit selected |
 | `gitj origin/main fork/topic topic` | the history of all three, with the first one selected |
@@ -109,6 +109,23 @@ was written. "Refresh", or the `r` or F5 key, reads the commits and refs from
 disk again, for example after a commit or a fetch in another terminal. A
 refresh only adds commits: those shown before stay in the graph, also after an
 amend or a rebase has left them without a branch.
+
+Started without a revision, gitj shows the changes that are not committed as
+up to two rows above HEAD:
+
+- "Staged changes" is what `git commit` would commit.
+- "Unstaged changes" is the rest of the worktree, with the new files that
+  `.gitignore` does not exclude.
+
+A row is there only when it has changes. Select both rows to review everything
+since HEAD. While a merge or a rebase has conflicts, one row "Uncommitted
+changes" holds both. "Refresh" reads the changes again.
+
+These rows are real commits, which gitj builds with `git add` and `git
+commit-tree` from a copy of the index. It keeps them and their files in a
+temporary directory, and removes it on exit. The repository, its index and
+the worktree are not written to. gitj copies every changed and new file there,
+whatever its size.
 
 The selection defines a diff: from the first parent of the oldest selected
 commit to the newest selected commit. Selecting a merge commit on the mainline
@@ -289,4 +306,3 @@ under a virtual X11 or Wayland display and save a screenshot.
 - GitLab is the only forge backend.
 - A file whose diff GitLab reports as too large cannot take comments.
 - A file larger than 4 MB, or a binary file, is not shown.
-- Uncommitted changes in the working tree are not shown.

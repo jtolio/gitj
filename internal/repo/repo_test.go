@@ -59,6 +59,7 @@ func TestLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	h, err := r.Log(100, true, "")
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +154,7 @@ commit change
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	h, err := r.Log(10, false, "")
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +233,7 @@ git clone -q --bare . ../bare.git
 			continue
 		}
 		h, err := r.Log(10, false, "")
+		r.Close()
 		if err != nil {
 			t.Errorf("Log in %s: %v", tt.path, err)
 			continue
@@ -267,6 +270,7 @@ git remote add origin ../origin.git
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	// Another clone adds commits to the origin, which are then fetched
 	// as a pack, not as loose objects.
 	out, err := exec.Command("sh", "-ec", `
@@ -318,6 +322,7 @@ func TestLogOfShallowRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	if !r.Shallow() {
 		t.Error("the repository does not count as shallow")
 	}
@@ -331,5 +336,137 @@ func TestLogOfShallowRepository(t *testing.T) {
 	}
 	if got := strings.Join(subjects, ", "); got != "commit 4, commit 3" {
 		t.Errorf("commits: %s, want commit 4, commit 3", got)
+	}
+}
+
+// objectFiles lists the files below the object directory of a repository.
+func objectFiles(t *testing.T, dir string) string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(filepath.Join(dir, ".git", "objects"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(names, "\n")
+}
+
+// The staged and the unstaged changes are commits above HEAD, which exist
+// outside of the repository.
+func TestLogShowsUncommittedChanges(t *testing.T) {
+	dir := script(t, `
+echo '*.log' > .gitignore
+commit one
+commit two other
+echo staged >> file
+git add file
+echo unstaged >> file
+echo new > untracked
+echo junk > build.log
+rm other
+`)
+	index, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := objectFiles(t, dir)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := r.Log(2, false, "")
+	if err != nil || h.Warning != nil {
+		t.Fatal(err, h.Warning)
+	}
+	if got, want := subjects(h), "Unstaged changes Staged changes two one"; got != want {
+		t.Fatalf("history = %q, want %q", got, want)
+	}
+	unstaged, staged, head := h.Commits[0], h.Commits[1], h.Commits[2]
+	if !unstaged.Uncommitted || !staged.Uncommitted || head.Uncommitted || h.Mainline != 0 || h.Tip != head.Hash {
+		t.Errorf("history = %+v", h)
+	}
+	paths := func(from, to Hash) string {
+		changes, err := r.Changes(from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s []string
+		for _, c := range changes {
+			s = append(s, string(c.Status())+" "+c.Path)
+		}
+		return strings.Join(s, ", ")
+	}
+	if got := paths(head.Hash, staged.Hash); got != "M file" {
+		t.Errorf("staged changes = %s", got)
+	}
+	if got := paths(staged.Hash, unstaged.Hash); got != "M file, D other, A untracked" {
+		t.Errorf("unstaged changes = %s", got)
+	}
+	f, _ := r.FileAt(unstaged.Hash, "file")
+	if c, err := r.Content(f); err != nil || c.Text != "one\nstaged\nunstaged\n" {
+		t.Errorf("file with unstaged changes = %q, %v", c.Text, err)
+	}
+
+	// The same changes are the same commits. Changes that have gone leave
+	// no commit.
+	again, err := r.Log(2, false, "")
+	if err != nil || again.Commits[0].Hash != unstaged.Hash {
+		t.Errorf("second history = %v, %v", subjects(again), err)
+	}
+	if out, err := exec.Command("git", "-C", dir, "add", "-A").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	index, _ = os.ReadFile(filepath.Join(dir, ".git", "index"))
+	objects = objectFiles(t, dir)
+	if h, err = r.Log(2, false, ""); err != nil || subjects(h) != "Staged changes two one" {
+		t.Errorf("history with all staged = %q, %v", subjects(h), err)
+	}
+	if h, err = r.Log(2, false, "HEAD"); err != nil || subjects(h) != "two one" {
+		t.Errorf("history of a revision = %q, %v", subjects(h), err)
+	}
+
+	if now, _ := os.ReadFile(filepath.Join(dir, ".git", "index")); string(now) != string(index) {
+		t.Error("the index was written")
+	}
+	if now := objectFiles(t, dir); now != objects {
+		t.Errorf("objects were written to the repository:\n%s\nbefore:\n%s", now, objects)
+	}
+	scratch := r.scratch
+	r.Close()
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Errorf("the scratch directory %s was not removed: %v", scratch, err)
+	}
+}
+
+func TestLogOfCleanAndConflictedWorktree(t *testing.T) {
+	dir := script(t, `
+commit base
+git checkout -q -b topic
+commit theirs
+git checkout -q main
+commit ours
+`)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if h, err := r.Log(10, false, ""); err != nil || subjects(h) != "ours base" {
+		t.Errorf("clean history = %q, %v", subjects(h), err)
+	}
+	// A conflict leaves an index that is not a tree.
+	exec.Command("git", "-C", dir, "merge", "-q", "topic").Run()
+	h, err := r.Log(10, false, "")
+	if err != nil || h.Warning != nil || subjects(h) != "Uncommitted changes ours base" {
+		t.Fatalf("conflicted history = %q, %v, %v", subjects(h), err, h.Warning)
+	}
+	f, _ := r.FileAt(h.Commits[0].Hash, "file")
+	if c, _ := r.Content(f); !strings.Contains(c.Text, "<<<<<<<") {
+		t.Errorf("conflicted file = %q", c.Text)
 	}
 }

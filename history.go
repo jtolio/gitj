@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -116,26 +117,42 @@ func (a *App) loadHistory() error {
 	}
 	// A reload only adds commits. Those shown before stay, also when no
 	// branch leads to them any longer, as after an amend or a rebase.
+	// The uncommitted changes are replaced by what they are now.
 	if a.history.hist != nil {
 		for _, c := range a.history.hist.Commits {
-			extra = append(extra, c.Hash.String())
+			if !c.Uncommitted {
+				extra = append(extra, c.Hash.String())
+			}
 		}
 	}
 	hist, err := a.repo.Log(a.limit, a.all, a.revision, extra...)
 	if err != nil {
 		return err
 	}
+	if hist.Warning != nil {
+		fmt.Fprintln(os.Stderr, "gitj: uncommitted changes are not shown:", hist.Warning)
+	}
 	h := &a.history
 	old := h.hist
 	rowOf := make(map[repo.Hash]int, len(hist.Commits))
+	// uncommitted finds the row of uncommitted changes by its subject,
+	// which says whether they are staged.
+	uncommitted := map[string]int{}
 	for i, c := range hist.Commits {
 		rowOf[c.Hash] = i
+		if c.Uncommitted {
+			uncommitted[c.Subject] = i
+		}
 	}
 	remap := func(i int) int {
 		if old == nil || i < 0 {
 			return -1
 		}
-		if j, ok := rowOf[old.Commits[i].Hash]; ok {
+		c := old.Commits[i]
+		if j, ok := rowOf[c.Hash]; ok {
+			return j
+		}
+		if j, ok := uncommitted[c.Subject]; ok && c.Uncommitted {
 			return j
 		}
 		return -1
@@ -735,11 +752,20 @@ func (a *App) commitRow(gtx C, k int) D {
 						children = append(children, layout.Rigid(func(gtx C) D { return a.refChip(gtx, r) }))
 					}
 					col := colFg
-					if a.mr != nil && !h.inMR[i] {
+					switch {
+					case a.mr != nil && !h.inMR[i]:
 						col = colDim // not part of the merge request
+					case c.Subject == "Staged changes" && c.Uncommitted:
+						col = colAdded // the colors of git status
+					case c.Uncommitted:
+						col = colDeleted
 					}
 					children = append(children, layout.Flexed(1, a.label(c.Subject, col).Layout))
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+				}
+				if c.Uncommitted {
+					// Nobody has written these changes as a commit yet.
+					return a.historyColumns(gtx, graphWidth, description, a.label("", colDim).Layout, a.label("", colDim).Layout)
 				}
 				return a.historyColumns(gtx, graphWidth, description,
 					func(gtx C) D {
