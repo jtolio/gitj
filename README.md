@@ -225,11 +225,12 @@ Keep the file out of version control. This repository's `.gitignore` lists it.
   it has a row below that. GitLab records a version on every push. Selecting
   the merge request reviews its current version as a whole. Selecting an
   earlier version reviews that one.
-- Shift-click a second version to compare the two. "With rebase | Without
-  rebase" chooses whether the comparison includes what a rebase between them
-  brought in. Without the rebase, the older version is shown as it would be on
-  the base of the newer one, and files that differ only because of the rebase
-  are left out.
+- Shift-click a second version to compare the two. "All changes | Author's
+  changes" chooses what the comparison shows when the merge request was rebased
+  between them. "All changes" is the difference between the heads of the two
+  versions, which includes what the new base brought in. "Author's changes"
+  shows the older version as it would be on the base of the newer one, and
+  leaves out files that differ only because of the rebase.
 - In the graph, labels mark the head of each version and the base of the merge
   request. Commits outside the merge request are dimmed.
 - The first tree entry shows the title, state, author, branches, approvals and
@@ -282,7 +283,7 @@ panel header starts on:
 | Setting | Values, with the default first |
 |---|---|
 | `history` | `branches`, `merges only` |
-| `rebase` | `without rebase`, `with rebase` |
+| `compare` | `author's changes`, `all changes` |
 | `files` | `changed`, `all` |
 | `lines` | `changes`, `all lines` |
 | `long-lines` | `wrap`, `scroll` |

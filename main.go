@@ -206,7 +206,7 @@ type viewSwitch struct {
 func (a *App) switches() []viewSwitch {
 	return []viewSwitch{
 		{"history", [2]string{"Branches", "Merges only"}, &a.history.collapsed, false},
-		{"rebase", [2]string{"With rebase", "Without rebase"}, &a.excludeRebase, true},
+		{"compare", [2]string{"All changes", "Author's changes"}, &a.excludeRebase, true},
 		{"files", [2]string{"All", "Changed"}, &a.tree.changedOnly, true},
 		{"lines", [2]string{"All lines", "Changes"}, &a.file.fold, true},
 		{"long-lines", [2]string{"Scroll", "Wrap"}, &a.file.wrap, true},

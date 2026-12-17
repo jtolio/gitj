@@ -404,14 +404,14 @@ func (a *App) infoRows(cols int) []*textRow {
 			case !a.history.rebased():
 				note = "The two versions have the same base, so the files show the difference between their heads."
 			case a.rev.rebase != nil:
-				note = "The merge request was rebased between the two versions. The files show what changed between " +
-					"them without the changes that the rebase brought in: the older version is shown as it would be on " +
-					"the base of the newer one. The switch \"With rebase\" in the header of the history shows the " +
-					"difference between the heads."
+				note = "The merge request was rebased between the two versions. The files show only what its author " +
+					"changed between them: the older version is shown as it would be on the base of the newer one. " +
+					"The switch \"All changes\" in the header of the history shows the difference between the heads, " +
+					"which includes the changes that the new base brought in."
 			default:
 				note = "The merge request was rebased between the two versions. The files show the difference between " +
-					"their heads, which includes the changes that the new base brought in. The switch \"Without " +
-					"rebase\" in the header of the history leaves those out."
+					"their heads, which includes the changes that the new base brought in. The switch \"Author's " +
+					"changes\" in the header of the history leaves those out."
 			}
 			for _, line := range wrap(note, cols) {
 				add(seg(line, colDim))
