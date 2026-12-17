@@ -11,6 +11,8 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/op"
+
+	"github.com/jtolio/gitj/internal/nav"
 )
 
 // textPos is a position in the file panel: a list row and a character
@@ -221,6 +223,11 @@ func (a *App) selectionEvent(gtx C, e pointer.Event) {
 			a.fileMenu(e.Position)
 		}
 		if e.Buttons != pointer.ButtonPrimary || len(f.vrows) == 0 {
+			return
+		}
+		if sym, ok := a.symbolUnder(e.Position); ok && nav.Supported(sym.path) && e.Modifiers.Contain(key.ModShortcut) {
+			a.focus = panelFile
+			a.findDefinitions(sym)
 			return
 		}
 		// A second press on the same row within a moment is a double

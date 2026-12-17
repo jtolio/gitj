@@ -195,6 +195,47 @@ A changed file is shown as a diff, side by side or combined.
 Files are colored by language where [chroma](https://github.com/alecthomas/chroma)
 knows it.
 
+## Finding text and definitions
+
+gitj searches the files of the commit on the side of the diff that a name is
+on. It reads those files from Git, so this works for any commit, also one
+that is not checked out. Right-click a name for these entries:
+
+- "Find text X", or the `t` key, lists every line that contains X as a whole
+  word, in any file. This is what `git grep -w` finds, so it includes
+  comments and strings.
+- "Find definitions named X", or the `d` key or a ctrl-click, lists the
+  definitions with that name. With one definition, gitj goes there.
+- "List definitions in this file", or the `o` key.
+
+The keys act on the name under the pointer, or else on the one where the
+selection ends. Rest the pointer on a name to see its definitions without
+leaving the line: one definition with the comment above it and its first
+lines, several as a list.
+
+The lists open in a table below the file. Click a row, or move to it and
+press Enter, to show its line. Escape or "Close" closes the table. Backspace
+goes back to where a jump came from, and shift-Backspace forward again.
+
+The entries about definitions are there for the files that gitj has a
+[tree-sitter](https://tree-sitter.github.io) parser for: Bash, C, C#, C++,
+Dart, Elixir, Go, Java, JavaScript, Kotlin, Lua, PHP, Python, Ruby, Rust,
+Scala, Starlark, Swift, TypeScript with TSX, and Zig.
+`internal/nav/treesitter.go` lists them, and a language is one more line
+there.
+
+A definition is a place where a parser sees a name being declared. "Find
+definitions named X" lists, in this order:
+
+- the local variables and parameters named X of the functions and blocks
+  around the name
+- every other definition named X, in any file and any language
+
+gitj matches names only. It does not know types, imports or namespaces, so it
+does not tell which of several definitions a use means. For `x.Close()` it
+lists every `Close`, and for a field that shares its name with a parameter it
+lists the parameter.
+
 ## Merge requests
 
 With a merge request, gitj loads it from GitLab, fetches its commits with
@@ -304,6 +345,8 @@ or a value that it does not know. `gitj -h` prints this list.
 | `internal/repo` | reading history, trees and files with go-git |
 | `internal/graph` | the layout of the commit graph |
 | `internal/diff` | line and word diffs, moved lines, three-way merge |
+| `nav.go` | the results table, the definitions under the pointer, going back |
+| `internal/nav` | finding text with `git grep` and definitions with tree-sitter |
 | `internal/forge` | what a forge backend provides, and the config file |
 | `internal/forge/gitlab` | the GitLab backend |
 | `desktop`, `install.sh` | the desktop entry, the icon, and the script that installs them |
@@ -345,3 +388,7 @@ under a virtual X11 or Wayland display and save a screenshot.
 - GitLab is the only forge backend.
 - A file whose diff GitLab reports as too large cannot take comments.
 - A file larger than 4 MB, or a binary file, is not shown.
+- Definitions outside of the repository, such as those of a standard library,
+  are not found.
+- A search for text lists the first 5000 lines with the word, and a search
+  for definitions looks in the files of those lines.

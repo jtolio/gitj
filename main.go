@@ -31,6 +31,7 @@ import (
 
 	"github.com/jtolio/gitj/internal/diff"
 	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/nav"
 	"github.com/jtolio/gitj/internal/repo"
 )
 
@@ -40,6 +41,7 @@ const (
 	panelHistory panelID = iota
 	panelTree
 	panelFile
+	panelNav // the results of a search for a name, while they are shown
 	panelCount
 )
 
@@ -105,6 +107,7 @@ type App struct {
 	history historyPanel
 	tree    treePanel
 	file    filePanel
+	nav     navPanel
 	rev     *review
 }
 
@@ -170,6 +173,8 @@ func newApp(w *app.Window, r *repo.Repo, conf forge.Config, limit int, all bool,
 	a.history.versionsSplit.Axis = layout.Vertical
 	a.tree.list.Axis = layout.Vertical
 	a.file.list.Axis = layout.Vertical
+	a.nav.list.Axis = layout.Vertical
+	a.nav.split = component.Resize{Axis: layout.Vertical, Ratio: 0.7}
 	a.tree.userOpen = map[string]bool{}
 	a.threadOpen = map[string]bool{}
 	if err := a.setView(conf); err != nil {
@@ -382,6 +387,7 @@ func computeDiffs(r *repo.Repo, changes []repo.Change, oldContent []*repo.Conten
 
 func (a *App) setReview(rev *review) {
 	a.rev, a.err = rev, nil
+	a.resetNav()
 	a.tree.build(rev, a.mr)
 	// A review of another selection starts at the commit details. The
 	// open file stays open only when the same selection was read again
@@ -413,7 +419,7 @@ func (a *App) Layout(gtx C) D {
 	d := a.vsplit.Layout(gtx,
 		a.layoutHistory,
 		func(gtx C) D {
-			return a.hsplit.Layout(gtx, a.layoutTree, a.layoutFile, func(gtx C) D {
+			return a.hsplit.Layout(gtx, a.layoutTree, a.layoutFileColumn, func(gtx C) D {
 				return fill(colHandle)(sized(gtx, image.Pt(gtx.Dp(handleSize), gtx.Constraints.Max.Y)))
 			})
 		},
@@ -520,7 +526,10 @@ func (a *App) key(name key.Name, shift bool) {
 		if shift {
 			step = panelCount - 1
 		}
-		a.focus = (a.focus + step) % panelCount
+		// The results panel takes the focus only while it is shown.
+		for a.focus = (a.focus + step) % panelCount; a.focus == panelNav && !a.nav.open; {
+			a.focus = (a.focus + step) % panelCount
+		}
 	case "V":
 		a.file.setSplit(!a.file.split)
 	case "R", key.NameF5:
@@ -543,12 +552,28 @@ func (a *App) key(name key.Name, shift bool) {
 		a.file.nextChange(1)
 	case "P":
 		a.file.nextChange(-1)
+	case "D":
+		if s, ok := a.currentSymbol(); ok && nav.Supported(s.path) {
+			a.findDefinitions(s)
+		}
+	case "T":
+		if s, ok := a.currentSymbol(); ok {
+			a.findText(s)
+		}
+	case "O":
+		a.showOutline()
+	case key.NameDeleteBackward:
+		a.goBack(shift)
 	case "]":
 		a.nextChangedFile(1)
 	case "[":
 		a.nextChangedFile(-1)
 	case key.NameEscape:
-		a.selectCommits(nil, -1)
+		if a.nav.open {
+			a.resetResults()
+		} else {
+			a.selectCommits(nil, -1)
+		}
 	default:
 		switch a.focus {
 		case panelHistory:
@@ -557,6 +582,8 @@ func (a *App) key(name key.Name, shift bool) {
 			a.treeKey(name)
 		case panelFile:
 			a.file.key(name, a.cell)
+		case panelNav:
+			a.navKey(name)
 		}
 	}
 }
@@ -619,6 +646,10 @@ Mouse:
   middle-click elsewhere  paste what was last selected in gitj (needs wl-copy, xclip or xsel)
   right-click             menu to copy the selection, a path, or a commit's hash or subject,
                           and in a merge request to comment on a line or on the selected lines
+  right-click a name      also find the lines with that word, or the definitions with that name
+  ctrl-click a name       find the definitions with that name, and go there if there is one
+  rest on a name          show the definitions with that name
+  click a result          show its line in the file
   double-click a line     comment on it (merge request)
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways
@@ -630,7 +661,7 @@ Comment counters in the tree (merge request):
   •1                      1 comment that cannot be resolved, such as a general note
 
 Keys:
-  Tab, shift-Tab          move focus between the history, tree and file panels
+  Tab, shift-Tab          move focus between the history, tree and file panels, and the results
   up, down, j, k          move within the focused panel (shift extends the commit range)
   PageUp, PageDown        move by a page
   Home, End               move to the first or last row
@@ -646,7 +677,13 @@ Keys:
   m                       comment on the line where the selection ends (merge request)
   r, F5                   reload the commits and the uncommitted changes from disk, and the
                           merge request and its comments
-  Escape                  clear the commit selection
+  t                       list the lines with the word under the pointer, or with the one
+                          where the selection ends
+  d                       list the definitions with that name, and go there if there is one
+  o                       list the definitions in the file
+  Backspace               go back to where the last jump came from (shift goes forward)
+  Enter                   show the line of the result at the cursor
+  Escape                  close the results, or clear the commit selection
   ?                       show this list, any key or click closes it
 `
 

@@ -101,7 +101,8 @@ type filePanel struct {
 	nav        int // list row that the last jump to a change went to
 
 	// The lines from targetLo up to targetHi on one side are marked as the
-	// destination of the last jump to the other end of a move.
+	// destination of the last jump, to the other end of a move or to a
+	// result of a search.
 	targetNew          bool
 	targetLo, targetHi int
 }
@@ -809,15 +810,18 @@ func (a *App) layoutFileBody(gtx C) D {
 				event.Op(gtx.Ops, f)
 				for {
 					ev, ok := gtx.Event(pointer.Filter{Target: f,
-						Kinds:   pointer.Scroll | pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel,
+						Kinds:   pointer.Scroll | pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Move | pointer.Leave,
 						ScrollX: pointer.ScrollRange{Min: -f.scrollX, Max: f.maxScrollX() - f.scrollX}})
 					if !ok {
 						break
 					}
 					if e, ok := ev.(pointer.Event); ok {
-						if e.Kind == pointer.Scroll {
+						a.hoverEvent(gtx, e)
+						switch e.Kind {
+						case pointer.Scroll:
 							f.scrollX += int(e.Scroll.X)
-						} else {
+						case pointer.Move, pointer.Leave:
+						default:
 							a.selectionEvent(gtx, e)
 						}
 					}
@@ -825,7 +829,9 @@ func (a *App) layoutFileBody(gtx C) D {
 				a.scrollSelection(gtx, size)
 				// A narrower panel or shorter lines leave less to scroll over.
 				f.scrollX = min(max(f.scrollX, 0), f.maxScrollX())
-				return material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
+				d := material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
+				a.layoutHover(gtx, size)
+				return d
 			}
 			// One scrollbar below the code scrolls it sideways, in the
 			// side-by-side view both sides together. Flex lays it out
@@ -953,7 +959,7 @@ func (a *App) lineSpec(row, side, cols int) lineSpec {
 		s.bg, s.marks, s.markBg = colRowEditNew, r.NewMarks, colMarkAdded
 	}
 	s.chip = f.chips[side][row]
-	s.target = r.Kind != diff.Context && f.targetNew == (side == sideNew) && line >= f.targetLo && line < f.targetHi
+	s.target = f.targetNew == (side == sideNew) && line >= f.targetLo && line < f.targetHi
 	return s
 }
 

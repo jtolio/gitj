@@ -14,6 +14,8 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/widget"
+
+	"github.com/jtolio/gitj/internal/nav"
 )
 
 // menuItem is one entry of the context menu. An item without an action
@@ -123,6 +125,24 @@ func (a *App) fileMenu(pos f32.Point) {
 	)
 	if !f.info {
 		a.menu.items = append(a.menu.items, menuItem{"Copy path", func(gtx C) { a.copyText(gtx, f.path) }})
+		// Any file can be searched for a word. The entries about
+		// definitions need a parser for the language of the file.
+		sym, ok := a.symbolUnder(pos)
+		if ok {
+			a.menu.items = append(a.menu.items, menuItem{"Find text " + sym.word, func(C) { a.findText(sym) }})
+		}
+		if ok && nav.Supported(sym.path) {
+			a.menu.items = append(a.menu.items, menuItem{"Find definitions named " + sym.word, func(C) { a.findDefinitions(sym) }})
+		}
+		if nav.Supported(f.path) {
+			a.menu.items = append(a.menu.items, menuItem{"List definitions in this file", func(C) { a.showOutline() }})
+		}
+		if len(a.nav.back) > 0 {
+			a.menu.items = append(a.menu.items, menuItem{"Back", func(C) { a.goBack(false) }})
+		}
+		if len(a.nav.forward) > 0 {
+			a.menu.items = append(a.menu.items, menuItem{"Forward", func(C) { a.goBack(true) }})
+		}
 		a.menu.clicks = make([]widget.Clickable, len(a.menu.items))
 	}
 }
