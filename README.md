@@ -236,6 +236,51 @@ does not tell which of several definitions a use means. For `x.Close()` it
 lists every `Close`, and for a field that shares its name with a parameter it
 lists the parameter.
 
+### With a language server
+
+A language server does know types, so with one gitj offers two more entries,
+named after the server that answers:
+
+- "Go to definition of X (gopls)", or the `g` key
+- "Find references to X (gopls)", or the `u` key
+
+A ctrl-click then goes to the definition that the server names, and resting
+the pointer on a name shows what the server says about it. Where the server
+has no answer, the box shows the definitions with that name as before. A
+definition outside of the repository, such as one of a standard library,
+opens in the file panel from disk.
+
+gitj runs a server when all of these hold:
+
+- A server for the language of the file is installed. gitj looks for the
+  well-known one of each language on `PATH` and starts it with its default
+  settings: `gopls` for Go, `clangd` for C and C++, `rust-analyzer`,
+  `pyright-langserver` or `pylsp`, `typescript-language-server`, and others
+  that `gitj -h` lists.
+- The files of the newest selected commit are the files on disk. That is the
+  top row of uncommitted changes, or HEAD while nothing is uncommitted. A
+  server reads files from disk, so it cannot answer for other commits. To
+  review a merge request with a server, check out its branch.
+- The name is on the new side of the diff.
+
+The server starts on the first question for its language and stops when gitj
+exits. The first answer of a large project can take a while, and "asking
+gopls…" shows beside the history header meanwhile. A server answers as well
+as it understands the build: clangd, for example, lists references across
+files only with a `compile_commands.json`.
+
+After files change on disk, "Refresh" reads them again. Until then the lines
+that gitj shows and the lines that the server reads can differ.
+
+The config file sets another command for a language, or none:
+
+```
+[lsp "go"]
+    command = gopls -remote=auto
+[lsp "python"]
+    command =
+```
+
 ## Merge requests
 
 With a merge request, gitj loads it from GitLab, fetches its commits with
@@ -346,7 +391,9 @@ or a value that it does not know. `gitj -h` prints this list.
 | `internal/graph` | the layout of the commit graph |
 | `internal/diff` | line and word diffs, moved lines, three-way merge |
 | `nav.go` | the results table, the definitions under the pointer, going back |
+| `lsp.go` | which language server runs for a file, and what it is asked |
 | `internal/nav` | finding text with `git grep` and definitions with tree-sitter |
+| `internal/lsp` | the client of a language server |
 | `internal/forge` | what a forge backend provides, and the config file |
 | `internal/forge/gitlab` | the GitLab backend |
 | `desktop`, `install.sh` | the desktop entry, the icon, and the script that installs them |
@@ -388,7 +435,8 @@ under a virtual X11 or Wayland display and save a screenshot.
 - GitLab is the only forge backend.
 - A file whose diff GitLab reports as too large cannot take comments.
 - A file larger than 4 MB, or a binary file, is not shown.
-- Definitions outside of the repository, such as those of a standard library,
-  are not found.
+- Without a language server, definitions outside of the repository, such as
+  those of a standard library, are not found.
+- A language server answers only for the commit whose files are on disk.
 - A search for text lists the first 5000 lines with the word, and a search
   for definitions looks in the files of those lines.

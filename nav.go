@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -99,6 +101,11 @@ func (s treeSource) Grep(ctx context.Context, word string) (map[string][]int, bo
 }
 
 func (s treeSource) Lines(path string) ([]string, string, bool) {
+	if filepath.IsAbs(path) {
+		// A file outside of the repository, which a language server led to.
+		data, err := os.ReadFile(path)
+		return diff.Lines(string(data)), path, err == nil
+	}
 	f, ok := s.repo.FileAt(s.commit, path)
 	if !ok {
 		return nil, "", false
@@ -337,6 +344,7 @@ func (a *App) open(path string) {
 func (a *App) goTo(r nav.Result, old bool) {
 	n := &a.nav
 	n.back, n.forward = append(n.back, a.place()), nil
+	a.clearHover() // the name is no longer under the pointer
 	path, side := r.Path, sideNew
 	if old {
 		// The old side of a changed file is shown with the file that it
@@ -384,6 +392,7 @@ func (a *App) goBack(forward bool) {
 	p := (*from)[len(*from)-1]
 	*from = (*from)[:len(*from)-1]
 	*to = append(*to, a.place())
+	a.clearHover()
 	a.open(p.path)
 	a.file.scrollTo(a.file.find(p.row, p.side))
 }
@@ -415,8 +424,10 @@ func (a *App) hoverEvent(gtx C, e pointer.Event) {
 	}
 }
 
-// describe looks up the definitions with the name under the pointer, to
-// show them beside the name: one in full, several as a list.
+// describe looks up the name under the pointer, to show beside it the
+// most exact description that there is: what a language server says about
+// it, or else the definitions with that name, one in full or several as a
+// list.
 func (a *App) describe() {
 	s := a.nav.hover
 	if !nav.Supported(s.path) {
@@ -424,7 +435,21 @@ func (a *App) describe() {
 	}
 	ctx, post := a.start(&a.nav.hoverLook)
 	n := a.navigator(s.old)
+	p, precise := a.precise(s)
+	show := func(text []string) {
+		post(func() {
+			if a.nav.hovering && a.nav.hover == s {
+				a.nav.hoverText = text
+			}
+		})
+	}
 	go func() {
+		if precise {
+			if text := p.hover(ctx); text != nil {
+				show(text)
+				return
+			}
+		}
 		defs, err := n.Definitions(ctx, s.path, s.line, s.col, s.word)
 		if err != nil || len(defs) == 0 {
 			return
@@ -439,11 +464,7 @@ func (a *App) describe() {
 				text = append(text, where(r)+"  "+strings.TrimSpace(r.Text))
 			}
 		}
-		post(func() {
-			if a.nav.hovering && a.nav.hover == s {
-				a.nav.hoverText = text
-			}
-		})
+		show(text)
 	}()
 }
 

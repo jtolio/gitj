@@ -135,9 +135,12 @@ type review struct {
 	oldContent []*repo.Content
 	// commits lists the reviewed commits from newest to oldest: the
 	// selection, or the history tip when nothing is selected.
-	commits   []repo.Hash
-	files     map[string]repo.File // every file in the tree of to
-	changes   []repo.Change        // sorted by path
+	commits []repo.Hash
+	files   map[string]repo.File // every file in the tree of to
+	// dir is the directory where the files of to are checked out, or
+	// empty when they are not. A language server reads them there.
+	dir       string
+	changes   []repo.Change // sorted by path
 	changeIdx map[string]int
 	// diffs is parallel to changes. It is nil until the diffs are computed.
 	diffs []*fileDiff
@@ -312,6 +315,7 @@ func (a *App) startReview() {
 	}
 	go func() {
 		files, err := a.repo.Files(rev.to)
+		rev.dir = a.repo.Checkout(rev.to)
 		if err == nil && rev.from != rev.to {
 			rev.changes, err = a.repo.Changes(rev.from, rev.to)
 		}
@@ -556,6 +560,14 @@ func (a *App) key(name key.Name, shift bool) {
 		if s, ok := a.currentSymbol(); ok && nav.Supported(s.path) {
 			a.findDefinitions(s)
 		}
+	case "G", "U":
+		if s, ok := a.currentSymbol(); ok {
+			if p, ok := a.precise(s); ok && name == "G" {
+				a.goToDefinition(p)
+			} else if ok {
+				a.findReferences(p)
+			}
+		}
 	case "T":
 		if s, ok := a.currentSymbol(); ok {
 			a.findText(s)
@@ -646,9 +658,12 @@ Mouse:
   middle-click elsewhere  paste what was last selected in gitj (needs wl-copy, xclip or xsel)
   right-click             menu to copy the selection, a path, or a commit's hash or subject,
                           and in a merge request to comment on a line or on the selected lines
-  right-click a name      also find the lines with that word, or the definitions with that name
-  ctrl-click a name       find the definitions with that name, and go there if there is one
-  rest on a name          show the definitions with that name
+  right-click a name      also find the lines with that word, or the definitions with that name,
+                          and with a language server go to its definition or list its references
+  ctrl-click a name       go to its definition with a language server, or else find the
+                          definitions with that name and go there if there is one
+  rest on a name          show what a language server says about it, or else the definitions
+                          with that name
   click a result          show its line in the file
   double-click a line     comment on it (merge request)
   click the minimap       scroll to that part of the file
@@ -681,6 +696,8 @@ Keys:
                           where the selection ends
   d                       list the definitions with that name, and go there if there is one
   o                       list the definitions in the file
+  g                       go to the definition of that name (language server)
+  u                       list the references to that name (language server)
   Backspace               go back to where the last jump came from (shift goes forward)
   Enter                   show the line of the result at the cursor
   Escape                  close the results, or clear the commit selection
@@ -728,7 +745,13 @@ Config files:
     Each setting is the side that a switch in a panel header starts on,
     as in "diff = combined". The first value listed is the one it starts
     on without the setting.
-`+viewHelp())
+`+viewHelp()+`
+  [lsp "go"]
+    command     the command that starts the language server for a language,
+                instead of the default one. An empty command turns the
+                server off. The languages and their default commands, of
+                which gitj runs the first that is installed:
+`+lspHelp())
 		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
 	}
 	flag.Parse()
@@ -749,6 +772,7 @@ Config files:
 	temp := ""
 	var r *repo.Repo
 	exit := func(code int) {
+		servers.stop()
 		if r != nil {
 			r.Close()
 		}
@@ -786,6 +810,9 @@ Config files:
 	// A mistake in the config file is reported before anything is loaded.
 	conf := forge.LoadConfig(configPaths(r.Path())...)
 	if err := new(App).setView(conf); err != nil {
+		fail(err)
+	}
+	if err := servers.configure(conf); err != nil {
 		fail(err)
 	}
 	interrupt := make(chan os.Signal, 1)

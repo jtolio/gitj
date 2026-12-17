@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"image"
 	"io"
 	"math"
@@ -136,6 +137,12 @@ func (a *App) fileMenu(pos f32.Point) {
 		}
 		if nav.Supported(f.path) {
 			a.menu.items = append(a.menu.items, menuItem{"List definitions in this file", func(C) { a.showOutline() }})
+		}
+		// A language server knows which definition a name means.
+		if p, precise := a.precise(sym); ok && precise {
+			a.menu.items = append(a.menu.items,
+				menuItem{fmt.Sprintf("Go to definition of %s (%s)", sym.word, p.name()), func(C) { a.goToDefinition(p) }},
+				menuItem{fmt.Sprintf("Find references to %s (%s)", sym.word, p.name()), func(C) { a.findReferences(p) }})
 		}
 		if len(a.nav.back) > 0 {
 			a.menu.items = append(a.menu.items, menuItem{"Back", func(C) { a.goBack(false) }})

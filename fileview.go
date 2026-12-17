@@ -5,7 +5,9 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/jtolio/gitj/internal/diff"
 	"github.com/jtolio/gitj/internal/forge"
+	"github.com/jtolio/gitj/internal/repo"
 )
 
 const (
@@ -170,6 +173,16 @@ func (a *App) openFile(name string) {
 		f.threads = a.fileThreads(i)
 	} else {
 		content, err := a.repo.Content(a.rev.files[name])
+		if filepath.IsAbs(name) {
+			// A file outside of the repository, which a language server
+			// led to, is read from disk.
+			var data []byte
+			if data, err = os.ReadFile(name); len(data) > repo.MaxBlobSize {
+				content.Notice = fmt.Sprintf("file too large to show (%d bytes)", len(data))
+			} else {
+				content.Text = string(data)
+			}
+		}
 		if err != nil {
 			f.notice = err.Error()
 		} else {

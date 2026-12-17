@@ -68,8 +68,11 @@ func Lines(text string) []string {
 	return lines
 }
 
+// TabWidth is the distance between the columns that a tab moves to.
+const TabWidth = 4
+
 func expandTabs(s string) string {
-	const width = 4
+	const width = TabWidth
 	var b strings.Builder
 	col := 0
 	for _, r := range s {

@@ -227,7 +227,11 @@ func (a *App) selectionEvent(gtx C, e pointer.Event) {
 		}
 		if sym, ok := a.symbolUnder(e.Position); ok && nav.Supported(sym.path) && e.Modifiers.Contain(key.ModShortcut) {
 			a.focus = panelFile
-			a.findDefinitions(sym)
+			if p, ok := a.precise(sym); ok {
+				a.goToDefinition(p)
+			} else {
+				a.findDefinitions(sym)
+			}
 			return
 		}
 		// A second press on the same row within a moment is a double

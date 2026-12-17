@@ -96,6 +96,15 @@ func languageOf(file string) *language {
 // Supported reports whether a file is in a language that has a parser.
 func Supported(file string) bool { return languageOf(file) != nil }
 
+// Language returns the name of the language of a file, such as "cpp",
+// or "" for a file without a parser.
+func Language(file string) string {
+	if l := languageOf(file); l != nil {
+		return l.name
+	}
+	return ""
+}
+
 // sources returns the text of the queries of a language: those of the
 // language it extends, the query that tags definitions, and the queries
 // that mark scopes and the names defined in them, as the editor Neovim
