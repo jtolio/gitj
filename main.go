@@ -629,7 +629,8 @@ removes it on exit. In a repository of another project, gitj refuses.
 	ref := *mrFlag
 	takeRef := func(is func(arg string) bool) {
 		if i := slices.IndexFunc(revs, is); ref == "" && i >= 0 {
-			ref, revs = revs[i], slices.Delete(revs, i, i+1)
+			ref = revs[i]
+			revs = slices.Delete(revs, i, i+1)
 		}
 	}
 	takeRef(func(arg string) bool { return strings.Contains(arg, "://") })
