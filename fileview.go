@@ -65,8 +65,8 @@ type filePanel struct {
 	chips [2]map[int]*moveChip
 	moves bool
 
-	split   bool // side by side instead of combined
-	showAll bool // unchanged lines are not folded
+	split bool // side by side instead of combined
+	fold  bool // unchanged lines away from a change are folded
 	// wrap continues a line that is too long for its column on the rows
 	// below it. wrapCols is the number of characters that fit a column.
 	wrap     bool
@@ -134,7 +134,7 @@ func (a *App) openFile(name string) {
 		f.list.Position = layout.Position{}
 		f.scrollX = 0
 	}
-	*f = filePanel{path: name, title: name, split: f.split, showAll: f.showAll, wrap: f.wrap,
+	*f = filePanel{path: name, title: name, split: f.split, fold: f.fold, wrap: f.wrap,
 		toggle: f.toggle, foldToggle: f.foldToggle, wrapToggle: f.wrapToggle, list: f.list, scrollX: f.scrollX,
 		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.placedRows,
 		expanded: map[int]bool{}}
@@ -291,7 +291,7 @@ func (f *filePanel) rebuild() {
 			if j < len(rows) {
 				hi -= foldContext
 			}
-			if f.plain || f.showAll || hi-lo < minFold || f.expanded[lo] || pinned(lo, hi) {
+			if f.plain || !f.fold || hi-lo < minFold || f.expanded[lo] || pinned(lo, hi) {
 				lo, hi = j, j
 			}
 			for k := i; k < j; k++ {
@@ -314,7 +314,7 @@ func (f *filePanel) rebuild() {
 		folds := map[int]int{}
 		for k := i; k < j; k++ {
 			end := movedRun(k)
-			if lo, hi := k+foldContext, end-foldContext; !f.showAll && hi-lo >= minFold && !f.expanded[lo] && !pinned(lo, hi) {
+			if lo, hi := k+foldContext, end-foldContext; f.fold && hi-lo >= minFold && !f.expanded[lo] && !pinned(lo, hi) {
 				folds[lo] = hi - lo
 			}
 			k = max(end-1, k)
@@ -494,10 +494,10 @@ func (f *filePanel) setSplit(split bool) {
 	f.scrollTo(f.find(row, side))
 }
 
-// setShowAll shows every unchanged line, or folds those away from changes.
-func (f *filePanel) setShowAll(all bool) {
+// setFold folds the unchanged lines away from changes, or shows them all.
+func (f *filePanel) setFold(fold bool) {
 	row, side := f.top()
-	f.showAll = all
+	f.fold = fold
 	f.rebuild()
 	f.scrollTo(f.find(row, side))
 }
@@ -738,35 +738,20 @@ func (a *App) layoutFilePanel(gtx C) D {
 					if f.plain {
 						return D{}
 					}
-					active := 1
-					if f.showAll {
-						active = 0
-					}
 					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
-						return a.toggle(gtx, &f.foldToggle, [2]string{"All lines", "Changes"}, active,
-							func(i int) { f.setShowAll(i == 0) })
+						return a.toggle(gtx, &f.foldToggle, &f.fold, f.setFold)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
 					if f.info {
 						return D{}
 					}
-					active := 0
-					if f.wrap {
-						active = 1
-					}
 					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
-						return a.toggle(gtx, &f.wrapToggle, [2]string{"Scroll", "Wrap"}, active,
-							func(i int) { f.setWrap(i == 1) })
+						return a.toggle(gtx, &f.wrapToggle, &f.wrap, f.setWrap)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
-					active := 0
-					if f.split {
-						active = 1
-					}
-					return a.toggle(gtx, &f.toggle, [2]string{"Combined", "Side by side"}, active,
-						func(i int) { f.setSplit(i == 1) })
+					return a.toggle(gtx, &f.toggle, &f.split, f.setSplit)
 				}),
 			)
 		},

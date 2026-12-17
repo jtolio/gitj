@@ -313,12 +313,7 @@ func (a *App) layoutTree(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Flexed(1, a.label(fmt.Sprintf("Files, %d changed", t.changes), colDim).Layout),
 				layout.Rigid(func(gtx C) D {
-					active := 0
-					if t.changedOnly {
-						active = 1
-					}
-					return a.toggle(gtx, &t.toggle, [2]string{"All", "Changed"}, active,
-						func(i int) { t.setChangedOnly(i == 1) })
+					return a.toggle(gtx, &t.toggle, &t.changedOnly, t.setChangedOnly)
 				}),
 			)
 		},

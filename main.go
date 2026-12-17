@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -143,7 +144,7 @@ type fileDiff struct {
 	notice string
 }
 
-func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, tips []string, f forge.Forge, mr *forge.Review) (*App, error) {
+func newApp(w *app.Window, r *repo.Repo, conf forge.Config, limit int, all bool, rev string, tips []string, f forge.Forge, mr *forge.Review) (*App, error) {
 	a := &App{
 		win:      w,
 		repo:     r,
@@ -163,12 +164,11 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, tips [
 	a.history.versionsSplit.Axis = layout.Vertical
 	a.tree.list.Axis = layout.Vertical
 	a.file.list.Axis = layout.Vertical
-	a.file.split = true
-	a.file.wrap = true
-	a.tree.changedOnly = true
 	a.tree.userOpen = map[string]bool{}
 	a.threadOpen = map[string]bool{}
-	a.excludeRebase = true
+	if err := a.setView(conf); err != nil {
+		return nil, err
+	}
 	if err := a.loadHistory(); err != nil {
 		return nil, err
 	}
@@ -186,6 +186,64 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, tips [
 	}
 	a.startReview()
 	return a, nil
+}
+
+// viewSwitch is a two-way switch in a panel header. The [view] section of
+// the config file names the label that it starts on.
+type viewSwitch struct {
+	name   string // of the setting
+	labels [2]string
+	second *bool // whether the switch is on its second label
+	start  bool  // second, without a setting
+}
+
+func (a *App) switches() []viewSwitch {
+	return []viewSwitch{
+		{"history", [2]string{"Branches", "Merges only"}, &a.history.collapsed, false},
+		{"rebase", [2]string{"With rebase", "Without rebase"}, &a.excludeRebase, true},
+		{"files", [2]string{"All", "Changed"}, &a.tree.changedOnly, true},
+		{"lines", [2]string{"All lines", "Changes"}, &a.file.fold, true},
+		{"long-lines", [2]string{"Scroll", "Wrap"}, &a.file.wrap, true},
+		{"diff", [2]string{"Combined", "Side by side"}, &a.file.split, true},
+	}
+}
+
+// setView puts every switch on the label that the [view] section of the
+// config names for it, whatever the case of the letters, or else on the
+// label that it starts on.
+func (a *App) setView(conf forge.Config) error {
+	view := maps.Clone(conf["view"])
+	for _, s := range a.switches() {
+		*s.second = s.start
+		value, ok := view[s.name]
+		if !ok {
+			continue
+		}
+		delete(view, s.name)
+		i := slices.IndexFunc(s.labels[:], func(label string) bool { return strings.EqualFold(label, value) })
+		if i < 0 {
+			return fmt.Errorf("config file: [view] %s = %s must be %q or %q",
+				s.name, value, strings.ToLower(s.labels[0]), strings.ToLower(s.labels[1]))
+		}
+		*s.second = i == 1
+	}
+	for name := range view {
+		return fmt.Errorf("config file: [view] has no setting %q, see gitj -h", name)
+	}
+	return nil
+}
+
+// viewHelp lists the settings of the [view] section, one per line.
+func viewHelp() string {
+	var b strings.Builder
+	for _, s := range new(App).switches() {
+		start, other := s.labels[0], s.labels[1]
+		if s.start {
+			start, other = other, start
+		}
+		fmt.Fprintf(&b, "    %-12s%s, %s\n", s.name, strings.ToLower(start), strings.ToLower(other))
+	}
+	return b.String()
 }
 
 // startReview loads, in the background, the tree and the changes for the
@@ -469,7 +527,7 @@ func (a *App) key(name key.Name, shift bool) {
 	case "W":
 		a.file.setWrap(!a.file.wrap)
 	case "F":
-		a.file.setShowAll(!a.file.showAll)
+		a.file.setFold(!a.file.fold)
 	case "C":
 		a.tree.setChangedOnly(!a.tree.changedOnly)
 	case "B":
@@ -602,19 +660,31 @@ With a merge request, gitj fetches it and shows its commits, its
 description and its comment threads, and comments can be written. A merge
 request is given with -mr, as a URL, as !123, or as a number that is not
 a commit. The access token comes from the GITLAB_TOKEN environment
-variable, from gitj/gitj.conf in $XDG_CONFIG_HOME, which defaults to
-~/.config, or from a .gitj.conf file in the home directory, the repository
-or the current directory. Each file overrides the ones before it:
-
-    [gitlab "gitlab.example.com"]
-        token = ...
+variable or from a config file.
 
 A merge request given as a URL needs no repository. Outside of one, gitj
 fetches the commits of the merge request into a temporary repository and
 removes it on exit. In a repository of another project, gitj refuses.
 
+Flags:
 `)
 		flag.PrintDefaults()
+		fmt.Fprint(flag.CommandLine.Output(), `
+Config files:
+  gitj reads gitj/gitj.conf in $XDG_CONFIG_HOME, which defaults to
+  ~/.config, and then a .gitj.conf file in the home directory, in the
+  repository and in the current directory. Each file overrides the ones
+  before it. A file can hold these sections:
+
+  [gitlab "gitlab.example.com"]
+    token       the access token for that host
+    url         the address of its API, instead of https://gitlab.example.com
+
+  [view]
+    Each setting is the side that a switch in a panel header starts on,
+    as in "diff = combined". The first value listed is the one it starts
+    on without the setting.
+`+viewHelp())
 		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
 	}
 	flag.Parse()
@@ -669,6 +739,11 @@ removes it on exit. In a repository of another project, gitj refuses.
 	if err != nil {
 		fail(err)
 	}
+	// A mistake in the config file is reported before anything is loaded.
+	conf := forge.LoadConfig(configPaths(r.Path())...)
+	if err := new(App).setView(conf); err != nil {
+		fail(err)
+	}
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
@@ -696,7 +771,7 @@ removes it on exit. In a repository of another project, gitj refuses.
 	)
 	if ref != "" {
 		fmt.Fprintf(os.Stderr, "gitj: loading merge request %s\n", ref)
-		if f, mr, err = openReview(r, ref, temp != ""); err != nil {
+		if f, mr, err = openReview(r, conf, ref, temp != ""); err != nil {
 			fail(err)
 		}
 		rev = mr.Head
@@ -707,7 +782,7 @@ removes it on exit. In a repository of another project, gitj refuses.
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("gitj"), app.Size(1600, 1000))
-		a, err := newApp(w, r, *limit, *all, rev, revs, f, mr)
+		a, err := newApp(w, r, conf, *limit, *all, rev, revs, f, mr)
 		if err == nil {
 			err = a.run()
 		}

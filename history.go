@@ -607,14 +607,10 @@ func (a *App) layoutHistory(gtx C) D {
 	}
 	h.mr = a.mr
 	extra := h.extraRows(a.mr)
-	count := len(h.display)
-	if h.hist.Truncated {
-		count++ // the row that loads more commits, or says that they are loading
-	}
 	// Clicks are collected while the visible rows are laid out and
 	// applied afterwards, because they change what the rows show.
 	var apply func()
-	commits := func(gtx C) D { return a.layoutCommits(gtx, count, &apply) }
+	commits := func(gtx C) D { return a.layoutCommits(gtx, &apply) }
 	d := panel(gtx, a.focus == panelHistory,
 		func(gtx C) D {
 			title := fmt.Sprintf("%d commits", len(h.nodes))
@@ -722,23 +718,14 @@ func (a *App) layoutHistory(gtx C) D {
 						if h.compare < 0 {
 							return D{}
 						}
-						active := 0
-						if a.excludeRebase {
-							active = 1
-						}
 						return layout.Inset{Right: 16}.Layout(gtx, func(gtx C) D {
-							return a.toggle(gtx, &h.rebaseToggle, [2]string{"With rebase", "Without rebase"}, active,
-								func(i int) { a.excludeRebase = i == 1; a.startReview() })
+							return a.toggle(gtx, &h.rebaseToggle, &a.excludeRebase,
+								func(exclude bool) { a.excludeRebase = exclude; a.startReview() })
 						})
 					}),
 					layout.Rigid(func(gtx C) D {
-						active := 0
-						if h.collapsed {
-							active = 1
-						}
 						return layout.Inset{Right: 16}.Layout(gtx, func(gtx C) D {
-							return a.toggle(gtx, &h.toggle, [2]string{"Branches", "Merges only"}, active,
-								func(i int) { h.setCollapsed(i == 1) })
+							return a.toggle(gtx, &h.toggle, &h.collapsed, h.setCollapsed)
 						})
 					}),
 				)
@@ -793,8 +780,14 @@ func (a *App) layoutHistory(gtx C) D {
 
 // layoutCommits lays out the list of commits. A click on a row is passed
 // to apply, to run once the rows are laid out.
-func (a *App) layoutCommits(gtx C, count int, apply *func()) D {
+func (a *App) layoutCommits(gtx C, apply *func()) D {
 	h := &a.history
+	// The rows are counted here and not before the header is laid out,
+	// because a switch in the header changes them.
+	count := len(h.display)
+	if h.hist.Truncated {
+		count++ // the row that loads more commits, or says that they are loading
+	}
 	{
 		{
 			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()

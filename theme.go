@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"log"
+	"slices"
 	"strings"
 
 	"gioui.org/font"
@@ -172,13 +173,19 @@ func panel(gtx C, focused bool, header, body layout.Widget) D {
 	)
 }
 
-// toggle draws a two-segment switch. A click on the inactive segment
-// calls set before the switch is drawn, so that it shows the new state in
-// the same frame.
-func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, labels [2]string, active int, set func(int)) D {
+// toggle draws the switch whose state is second, with a segment for each
+// label. A click on the inactive segment calls set before the switch is
+// drawn, so that it shows the new state in the same frame.
+func (a *App) toggle(gtx C, clicks *[2]widget.Clickable, second *bool, set func(second bool)) D {
+	switches := a.switches()
+	labels := switches[slices.IndexFunc(switches, func(s viewSwitch) bool { return s.second == second })].labels
+	active := 0
+	if *second {
+		active = 1
+	}
 	for i := range clicks {
 		if clicks[i].Clicked(gtx) && i != active {
-			set(i)
+			set(i == 1)
 			active = i
 			gtx.Execute(op.InvalidateCmd{})
 		}

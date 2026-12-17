@@ -20,8 +20,8 @@ const forgeTimeout = 2 * time.Minute
 // openReview connects to the merge request that ref names, loads it, and
 // fetches its head commit into the repository. With clone, the repository
 // was created to hold the merge request.
-func openReview(r *repo.Repo, ref string, clone bool) (forge.Forge, *forge.Review, error) {
-	req := forge.Request{Ref: ref, Config: forge.LoadConfig(configPaths(r.Path())...), Clone: clone}
+func openReview(r *repo.Repo, conf forge.Config, ref string, clone bool) (forge.Forge, *forge.Review, error) {
+	req := forge.Request{Ref: ref, Config: conf, Clone: clone}
 	for _, remote := range r.Remotes() {
 		req.Remotes = append(req.Remotes, forge.Remote{Name: remote.Name, URL: remote.URL})
 	}

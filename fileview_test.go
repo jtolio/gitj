@@ -25,7 +25,7 @@ func TestMovedLinesFold(t *testing.T) {
 		return out
 	}
 	for _, split := range []bool{false, true} {
-		f := &filePanel{rows: rows, split: split, expanded: map[int]bool{}}
+		f := &filePanel{rows: rows, split: split, fold: true, expanded: map[int]bool{}}
 		// Three lines stay at each end of the block, and six are hidden.
 		if got, want := folds(f), []int{0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0}; !equalInts(got, want) {
 			t.Errorf("split %v: folds %v, want %v", split, got, want)
@@ -37,7 +37,7 @@ func TestMovedLinesFold(t *testing.T) {
 		// either side of it are too few to hide.
 		edited := append([]diff.Row(nil), rows...)
 		edited[8].OldMarks = []diff.Mark{{Start: 0, End: 1}}
-		f = &filePanel{rows: edited, split: split, expanded: map[int]bool{}}
+		f = &filePanel{rows: edited, split: split, fold: true, expanded: map[int]bool{}}
 		if got := folds(f); !equalInts(got, make([]int, len(rows))) {
 			t.Errorf("split %v, with an edited line: folds %v, want none", split, got)
 		}
@@ -58,7 +58,7 @@ func TestMovedLinesHaveTheirOwnRows(t *testing.T) {
 		{Kind: diff.Insert, Old: -1, New: 3, MovedFrom: &diff.Move{File: 1, Line: 7}},
 		{Old: 5, New: 4},
 	}
-	f := &filePanel{rows: rows, split: true, expanded: map[int]bool{}}
+	f := &filePanel{rows: rows, split: true, fold: true, expanded: map[int]bool{}}
 	f.rebuild()
 	var got [][2]int
 	for _, v := range f.vrows {

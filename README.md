@@ -83,7 +83,8 @@ removes it on exit. The current directory is not touched. The history then
 shows those commits only. In a repository that has no remote for the project of
 the URL, gitj refuses and fetches nothing.
 
-`gitj -h` lists every mouse action and key. So does the `?` key inside gitj.
+`gitj -h` lists every mouse action and key, and the settings of the config
+file. The `?` key inside gitj lists the mouse actions and keys.
 
 ## The history panel
 
@@ -261,6 +262,29 @@ Tree rows count the comments on them:
 
 New comments go on the current version of the merge request, or on one of its
 commits when that commit alone is selected. That is what GitLab accepts.
+
+## Config file
+
+The files that hold the access token also set the side that each switch in a
+panel header starts on:
+
+```
+[view]
+    diff = combined
+    long-lines = scroll
+```
+
+| Setting | Values, with the default first |
+|---|---|
+| `history` | `branches`, `merges only` |
+| `rebase` | `without rebase`, `with rebase` |
+| `files` | `changed`, `all` |
+| `lines` | `changes`, `all lines` |
+| `long-lines` | `wrap`, `scroll` |
+| `diff` | `side by side`, `combined` |
+
+The values are the labels of the switches. gitj refuses to start on a setting
+or a value that it does not know. `gitj -h` prints this list.
 
 ## Code layout
 
