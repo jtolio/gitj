@@ -273,8 +273,9 @@ func (s *storage) Config() (*config.Config, error) {
 // With an empty rev that is HEAD and the mainline branch (main or master),
 // and the mainline is that branch. Otherwise it is the revision rev, such
 // as a hash or HEAD~10, and the mainline is its first-parent chain. With
-// all set, every ref is a starting point too, and so is every commit
-// named in extra that the repository has.
+// all set, every ref is a starting point too. So is every commit that
+// extra names, as a hash or as another revision, and that the repository
+// has.
 func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -298,10 +299,18 @@ func (r *Repo) Log(limit int, all bool, rev string, extra ...string) (*History, 
 	tips = append(tips, tip)
 	mainline = tip
 	var forced []Hash // commits to show even when they are older than the limit allows
-	for _, hash := range extra {
-		if _, err := r.r.CommitObject(plumbing.NewHash(hash)); err == nil {
-			tips = append(tips, plumbing.NewHash(hash))
-			forced = append(forced, plumbing.NewHash(hash))
+	for _, name := range extra {
+		h := plumbing.NewHash(name)
+		if !plumbing.IsHash(name) {
+			resolved, err := r.r.ResolveRevision(plumbing.Revision(name))
+			if err != nil {
+				continue
+			}
+			h = *resolved
+		}
+		if _, err := r.r.CommitObject(h); err == nil {
+			tips = append(tips, h)
+			forced = append(forced, h)
 		}
 	}
 

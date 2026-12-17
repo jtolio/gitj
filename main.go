@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -70,8 +71,10 @@ type App struct {
 	// excludeRebase leaves out of a comparison of two versions what a
 	// rebase between them brought in.
 	excludeRebase bool
-	// revision is where the history starts, or empty for HEAD.
+	// revision is where the history starts, or empty for HEAD. tips are
+	// further revisions whose history is shown too.
 	revision string
+	tips     []string
 
 	// apply carries results from background work to the frame loop.
 	apply chan func()
@@ -133,7 +136,7 @@ type fileDiff struct {
 	notice string
 }
 
-func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forge.Forge, mr *forge.Review) (*App, error) {
+func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, tips []string, f forge.Forge, mr *forge.Review) (*App, error) {
 	a := &App{
 		win:      w,
 		repo:     r,
@@ -142,6 +145,7 @@ func newApp(w *app.Window, r *repo.Repo, limit int, all bool, rev string, f forg
 		limit:    limit,
 		all:      all,
 		revision: rev,
+		tips:     tips,
 		apply:    make(chan func(), 16),
 		vsplit:   component.Resize{Axis: layout.Vertical, Ratio: 0.3},
 		hsplit:   component.Resize{Axis: layout.Horizontal, Ratio: 0.19},
@@ -569,11 +573,12 @@ func main() {
 	mrFlag := flag.String("mr", "", "merge request to review, as a number or a URL")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
-		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision or merge request]
+		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision or merge request]...
 
 Shows the repository in the current directory, or at the given path. With
 a revision, such as a hash, a branch name or HEAD~10, the history starts
-at that commit and the commit is selected.
+at that commit and the commit is selected. Further revisions add their
+history, as in "gitj origin/main fork/topic topic".
 
 With a merge request, gitj fetches it and shows its commits, its
 description and its comment threads, and comments can be written. A merge
@@ -595,18 +600,15 @@ removes it on exit. In a repository of another project, gitj refuses.
 	}
 	flag.Parse()
 	// An argument that names a directory is the repository. Any other
-	// argument is the revision.
-	path, rev := ".", ""
+	// argument is a revision.
+	path := "."
+	var revs []string
 	for _, arg := range flag.Args() {
 		if info, err := os.Stat(arg); err == nil && info.IsDir() {
 			path = arg
 		} else {
-			rev = arg
+			revs = append(revs, arg)
 		}
-	}
-	if flag.NArg() > 2 {
-		flag.Usage()
-		os.Exit(2)
 	}
 	// temp is the directory of a repository that exists only for this
 	// run. Every way out removes it.
@@ -622,11 +624,15 @@ removes it on exit. In a repository of another project, gitj refuses.
 		exit(1)
 	}
 	// A merge request is named by the flag, by a URL, by a number after
-	// !, or by a number that is not a commit.
+	// !, or by a number that is not a commit. takeRef makes the first
+	// argument that is one the merge request.
 	ref := *mrFlag
-	if ref == "" && strings.Contains(rev, "://") {
-		ref, rev = rev, ""
+	takeRef := func(is func(arg string) bool) {
+		if i := slices.IndexFunc(revs, is); ref == "" && i >= 0 {
+			ref, revs = revs[i], slices.Delete(revs, i, i+1)
+		}
 	}
+	takeRef(func(arg string) bool { return strings.Contains(arg, "://") })
 	r, err := repo.Open(path)
 	if err != nil && strings.Contains(ref, "://") {
 		// A URL says where the merge request is, so it needs no repository
@@ -643,11 +649,20 @@ removes it on exit. In a repository of another project, gitj refuses.
 	if err != nil {
 		fail(err)
 	}
-	if ref == "" && rev != "" {
-		digits := strings.Trim(rev, "0123456789") == ""
-		if strings.HasPrefix(rev, "!") || digits && !r.Resolves(rev) {
-			ref, rev = rev, ""
+	takeRef(func(arg string) bool {
+		digits := strings.Trim(arg, "0123456789") == ""
+		return strings.HasPrefix(arg, "!") || digits && !r.Resolves(arg)
+	})
+	for _, arg := range revs {
+		if !r.Resolves(arg) {
+			fail(fmt.Errorf("%s is neither a directory nor a revision of the repository", arg))
 		}
+	}
+	// The history starts at the merge request, or else at the first
+	// revision. The other revisions add their history.
+	rev := ""
+	if ref == "" && len(revs) > 0 {
+		rev, revs = revs[0], revs[1:]
 	}
 	var (
 		f  forge.Forge
@@ -666,7 +681,7 @@ removes it on exit. In a repository of another project, gitj refuses.
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("gitj"), app.Size(1600, 1000))
-		a, err := newApp(w, r, *limit, *all, rev, f, mr)
+		a, err := newApp(w, r, *limit, *all, rev, revs, f, mr)
 		if err == nil {
 			err = a.run()
 		}

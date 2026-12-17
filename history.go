@@ -107,7 +107,7 @@ func (a *App) loadHistory() error {
 	// Besides the commits that the starting point leads to, the history
 	// holds the heads of the versions of the merge request and the commits
 	// that comments were written on.
-	var extra []string
+	extra := append([]string(nil), a.tips...)
 	if a.mr != nil {
 		for _, v := range a.mr.Versions {
 			extra = append(extra, v.Head)

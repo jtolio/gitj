@@ -66,13 +66,15 @@ Flags come before the other arguments.
 | `gitj` | the repository in the current directory, from HEAD, with the top commit selected |
 | `gitj path/to/repo` | another repository |
 | `gitj HEAD~10` | the history from that commit, with the commit selected |
+| `gitj origin/main fork/topic topic` | the history of all three, with the first one selected |
 | `gitj -all` | every branch and tag, not only HEAD and the mainline |
 | `gitj -n 5000` | 5000 commits instead of 1000 |
 | `gitj -mr 123` | merge request 123 of the `origin` remote |
 
 An argument that names a directory is the repository. Any other argument is a
 revision, or a merge request if it is a URL, starts with `!`, or is a number
-that is not a commit.
+that is not a commit. The history starts at the first revision, whose
+first-parent chain is the mainline. Each further revision adds its history.
 
 A merge request given as a URL needs no repository. Where the current directory
 is not one, gitj creates a repository in a temporary directory, fetches into it

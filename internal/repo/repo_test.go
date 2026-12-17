@@ -114,6 +114,15 @@ func TestLog(t *testing.T) {
 	if _, err := r.Log(100, false, "no-such-rev"); err == nil {
 		t.Error("unknown revision did not fail")
 	}
+	// Further revisions add their history. One that does not exist is
+	// left out.
+	h, err = r.Log(100, false, "HEAD~1^2", "wip", "no-such-rev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subjects(h); got != "w1 M1 t2 t1 s3 s2 s1" || h.Tip != h.Commits[2].Hash {
+		t.Errorf("history of topic tip and wip = %q, tip %s", got, h.Tip)
+	}
 
 	h, err = r.Log(3, false, "")
 	if err != nil {
