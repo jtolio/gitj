@@ -7,6 +7,8 @@ at once:
 - the repository tree, with the files that those commits changed marked
 - the selected file, with its changes
 
+![gitj showing a merge commit: the commit graph above, the changed files at the left, and a side-by-side diff with edited and moved lines](docs/screenshot.png)
+
 It can also open a GitLab merge request, show its comment threads beside the
 code, and write comments back.
 
@@ -455,6 +457,7 @@ or a value that it does not know. `gitj -h` prints this list.
 | `internal/forge` | what a forge backend provides, and the config file |
 | `internal/forge/gitlab` | the GitLab backend |
 | `desktop`, `install.sh` | the desktop entry, the icon, and the script that installs them |
+| `docs` | the screenshot in this file |
 | `mockups` | the comparison of Gio, egui and GPUI that led to Gio |
 
 A forge backend implements the `Forge` interface in `internal/forge` and
@@ -495,7 +498,13 @@ them and deletes them. Other people can see those while the test runs.
 
 `testdata/demo-repo.sh` creates a small repository with merged branches, edits
 and moved code. `testdata/shot.sh` and `testdata/shot-wayland.sh` run gitj
-under a virtual X11 or Wayland display and save a screenshot.
+under a virtual X11 or Wayland display and save a screenshot. The screenshot
+at the top of this file is of the demo repository:
+
+```
+testdata/demo-repo.sh /tmp/demo
+GITJ_FLAGS=-all testdata/shot.sh /tmp/demo docs/screenshot.png mousemove 74 408 click 1
+```
 
 ## Limits
 
