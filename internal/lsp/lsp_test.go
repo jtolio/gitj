@@ -43,6 +43,7 @@ func show(dir string, locs []Location) string {
 // in another file. Where the language has methods, another type has a
 // method with the same name, which only the types tell apart.
 type sample struct {
+	command    []string // starts the server
 	files      map[string]string
 	main       string
 	at         Location // of the name in the call
@@ -58,9 +59,11 @@ type sample struct {
 // none stands for the references of a server that does not list any.
 const none = "none"
 
-// samples holds a project for each server, by language and program.
+// samples holds a project for each server that gitj is tested with, by
+// language and program. The README lists their commands.
 var samples = map[string]sample{
 	"go/gopls": {
+		command: []string{"gopls"},
 		files: map[string]string{
 			"go.mod":  "module example.com/x\n\ngo 1.21\n",
 			"a.go":    "package main\n\ntype A struct{}\n\n// Close closes a.\nfunc (A) Close() {}\n",
@@ -71,6 +74,7 @@ var samples = map[string]sample{
 		definition: "a.go:6:10", references: "a.go:6:10 main.go:5:4", hover: "Close closes a.",
 	},
 	"cpp/clangd": {
+		command: []string{"clangd"},
 		files: map[string]string{
 			"a.h":     "struct A {\n  // Close closes a.\n  void Close();\n};\nstruct B {\n  void Close();\n};\n",
 			"main.cc": "#include \"a.h\"\nint main() {\n  A a;\n  a.Close();\n}\n",
@@ -81,6 +85,7 @@ var samples = map[string]sample{
 		definition: "a.h:3:8", references: "main.cc:4:5", hover: "Close closes a.",
 	},
 	"c/clangd": {
+		command: []string{"clangd"},
 		files: map[string]string{
 			"a.h":    "// close_a closes a.\nvoid close_a(void);\n",
 			"main.c": "#include \"a.h\"\nint main(void) {\n  close_a();\n}\n",
@@ -89,6 +94,7 @@ var samples = map[string]sample{
 		definition: "a.h:2:6", references: "main.c:3:3", hover: "close_a closes a.",
 	},
 	"rust/rust-analyzer": {
+		command: []string{"rust-analyzer"},
 		files: map[string]string{
 			"Cargo.toml":  "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
 			"src/a.rs":    "pub struct A;\npub struct B;\nimpl A {\n    /// Close closes a.\n    pub fn close(&self) {}\n}\nimpl B {\n    pub fn close(&self) {}\n}\n",
@@ -97,9 +103,18 @@ var samples = map[string]sample{
 		main: "src/main.rs", at: Location{Line: 3, Char: 6},
 		definition: "src/a.rs:5:12", references: "src/a.rs:5:12 src/main.rs:4:7", hover: "Close closes a.",
 	},
-	"python/pyright-langserver": python,
-	"python/pylsp":              python,
+	"python/pyright-langserver": {
+		command: []string{"pyright-langserver", "--stdio"},
+		files:   python, main: "main.py", at: Location{Line: 3, Char: 2},
+		definition: "a.py:2:9", references: "a.py:2:9 main.py:4:3", hover: "Close closes a.",
+	},
+	"python/pylsp": {
+		command: []string{"pylsp"},
+		files:   python, main: "main.py", at: Location{Line: 3, Char: 2},
+		definition: "a.py:2:9", references: "a.py:2:9 main.py:4:3", hover: "Close closes a.",
+	},
 	"javascript/typescript-language-server": {
+		command: []string{"typescript-language-server", "--stdio"},
 		files: map[string]string{
 			"a.js":    "export class A {\n  /** Close closes a. */\n  close() {}\n}\nexport class B {\n  close() {}\n}\n",
 			"main.js": "import { A } from './a.js';\nconst a = new A();\na.close();\n",
@@ -109,6 +124,7 @@ var samples = map[string]sample{
 		modules: "GITJ_TEST_TYPESCRIPT_5",
 	},
 	"javascript/tsc": {
+		command: []string{"tsc", "--lsp", "--stdio"},
 		files: map[string]string{
 			"a.js":    "export class A {\n  /** Close closes a. */\n  close() {}\n}\nexport class B {\n  close() {}\n}\n",
 			"main.js": "import { A } from './a.js';\nconst a = new A();\na.close();\n",
@@ -117,6 +133,7 @@ var samples = map[string]sample{
 		definition: "a.js:3:3", references: "a.js:3:3 main.js:3:3", hover: "Close closes a.",
 	},
 	"typescript/typescript-language-server": {
+		command: []string{"typescript-language-server", "--stdio"},
 		files: map[string]string{
 			"a.ts":    "export class A {\n  /** Close closes a. */\n  close() {}\n}\nexport class B {\n  close() {}\n}\n",
 			"main.ts": "import { A } from './a';\nconst a = new A();\na.close();\n",
@@ -126,6 +143,7 @@ var samples = map[string]sample{
 		modules: "GITJ_TEST_TYPESCRIPT_5",
 	},
 	"typescript/tsc": {
+		command: []string{"tsc", "--lsp", "--stdio"},
 		files: map[string]string{
 			"a.ts":    "export class A {\n  /** Close closes a. */\n  close() {}\n}\nexport class B {\n  close() {}\n}\n",
 			"main.ts": "import { A } from './a';\nconst a = new A();\na.close();\n",
@@ -134,6 +152,7 @@ var samples = map[string]sample{
 		definition: "a.ts:3:3", references: "a.ts:3:3 main.ts:3:3", hover: "Close closes a.",
 	},
 	"tsx/typescript-language-server": {
+		command: []string{"typescript-language-server", "--stdio"},
 		files: map[string]string{
 			"a.ts":     "export class A {\n  /** Close closes a. */\n  close() {}\n}\nexport class B {\n  close() {}\n}\n",
 			"main.tsx": "import { A } from './a';\nconst a = new A();\na.close();\n",
@@ -143,6 +162,7 @@ var samples = map[string]sample{
 		modules: "GITJ_TEST_TYPESCRIPT_5",
 	},
 	"tsx/tsc": {
+		command: []string{"tsc", "--lsp", "--stdio"},
 		files: map[string]string{
 			"a.ts":     "export class A {\n  /** Close closes a. */\n  close() {}\n}\nexport class B {\n  close() {}\n}\n",
 			"main.tsx": "import { A } from './a';\nconst a = new A();\na.close();\n",
@@ -151,6 +171,7 @@ var samples = map[string]sample{
 		definition: "a.ts:3:3", references: "a.ts:3:3 main.tsx:3:3", hover: "Close closes a.",
 	},
 	"bash/bash-language-server": {
+		command: []string{"bash-language-server", "start"},
 		files: map[string]string{
 			"a.sh":    "# close_a closes a.\nclose_a() {\n  :\n}\n",
 			"main.sh": "#!/bin/bash\nsource ./a.sh\nclose_a\n",
@@ -159,6 +180,7 @@ var samples = map[string]sample{
 		definition: "a.sh:2:1", references: "a.sh:2:1 main.sh:3:1", hover: "close_a closes a.",
 	},
 	"php/intelephense": {
+		command: []string{"intelephense", "--stdio"},
 		files: map[string]string{
 			"a.php":    "<?php\nclass A {\n    /** Close closes a. */\n    public function close() {}\n}\nclass B {\n    public function close() {}\n}\n",
 			"main.php": "<?php\nrequire 'a.php';\n$a = new A();\n$a->close();\n",
@@ -168,15 +190,18 @@ var samples = map[string]sample{
 		definition: "a.php:3:5", references: "a.php:4:21 main.php:4:5", hover: "Close closes a.",
 	},
 	"ruby/ruby-lsp": {
-		files: ruby, main: "main.rb", at: Location{Line: 3, Char: 2},
+		command: []string{"ruby-lsp"},
+		files:   ruby, main: "main.rb", at: Location{Line: 3, Char: 2},
 		// ruby-lsp lists the uses of every method with the name.
 		definition: "a.rb:3:7", references: "a.rb:3:7 a.rb:8:7 main.rb:4:3", hover: "Close closes a.",
 	},
 	"ruby/solargraph": {
-		files: ruby, main: "main.rb", at: Location{Line: 3, Char: 2},
+		command: []string{"solargraph", "stdio"},
+		files:   ruby, main: "main.rb", at: Location{Line: 3, Char: 2},
 		definition: "a.rb:3:3", references: "a.rb:3:7 main.rb:4:3", hover: "Close closes a.",
 	},
 	"swift/sourcekit-lsp": {
+		command: []string{"sourcekit-lsp"},
 		files: map[string]string{
 			"Package.swift":        "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"x\", targets: [.executableTarget(name: \"x\")])\n",
 			"Sources/x/a.swift":    "struct A {\n    /// Close closes a.\n    func close() {}\n}\nstruct B {\n    func close() {}\n}\n",
@@ -188,6 +213,7 @@ var samples = map[string]sample{
 		definition: "Sources/x/a.swift:3:10", references: "", hover: "Close closes a.",
 	},
 	"lua/lua-language-server": {
+		command: []string{"lua-language-server"},
 		files: map[string]string{
 			"a.lua":    "local A = {}\n--- Close closes a.\nfunction A.close() end\nreturn A\n",
 			"main.lua": "local a = require('a')\na.close()\n",
@@ -196,6 +222,7 @@ var samples = map[string]sample{
 		definition: "a.lua:3:12", references: "a.lua:3:12 main.lua:2:3", hover: "Close closes a.",
 	},
 	"zig/zls": {
+		command: []string{"zls"},
 		files: map[string]string{
 			"a.zig":    "pub const A = struct {\n    /// Close closes a.\n    pub fn close(self: A) void {\n        _ = self;\n    }\n};\npub const B = struct {\n    pub fn close(self: B) void {\n        _ = self;\n    }\n};\n",
 			"main.zig": "const m = @import(\"a.zig\");\npub fn main() void {\n    const a = m.A{};\n    a.close();\n}\n",
@@ -204,6 +231,7 @@ var samples = map[string]sample{
 		definition: "a.zig:3:12", references: "a.zig:3:12 main.zig:4:7", hover: "Close closes a.",
 	},
 	"starlark/starpls": {
+		command: []string{"starpls", "server"},
 		files: map[string]string{
 			"WORKSPACE": "",
 			"BUILD":     "",
@@ -215,6 +243,7 @@ var samples = map[string]sample{
 		definition: "a.bzl:1:5", references: "", hover: "close_a closes a.",
 	},
 	"dart/dart": {
+		command: []string{"dart", "language-server"},
 		files: map[string]string{
 			"pubspec.yaml": "name: x\nenvironment:\n  sdk: ^3.0.0\n",
 			"a.dart":       "class A {\n  /// Close closes a.\n  void close() {}\n}\n\nclass B {\n  void close() {}\n}\n",
@@ -224,6 +253,7 @@ var samples = map[string]sample{
 		definition: "a.dart:3:8", references: "a.dart:3:8 main.dart:5:5", hover: "Close closes a.",
 	},
 	"java/jdtls": {
+		command: []string{"jdtls"},
 		files: map[string]string{
 			"A.java":    "public class A {\n    /** Close closes a. */\n    public void close() {}\n}\n",
 			"B.java":    "public class B {\n    public void close() {}\n}\n",
@@ -239,82 +269,83 @@ var ruby = map[string]string{
 	"main.rb": "require_relative 'a'\n\na = A.new\na.close\n",
 }
 
-var python = sample{
-	files: map[string]string{
-		"a.py":    "class A:\n    def close(self):\n        \"\"\"Close closes a.\"\"\"\n\n\nclass B:\n    def close(self):\n        pass\n",
-		"main.py": "from a import A\n\na = A()\na.close()\n",
-	},
-	main: "main.py", at: Location{Line: 3, Char: 2},
-	definition: "a.py:2:9", references: "a.py:2:9 main.py:4:3", hover: "Close closes a.",
+var python = map[string]string{
+	"a.py":    "class A:\n    def close(self):\n        \"\"\"Close closes a.\"\"\"\n\n\nclass B:\n    def close(self):\n        pass\n",
+	"main.py": "from a import A\n\na = A()\na.close()\n",
 }
 
-// Every server in Languages is asked where a name is defined, where it
-// is used and what it is, and again after the file has changed on disk.
-// A server that is not installed is skipped.
+// Every server is asked where a name is defined, where it is used and
+// what it is, and again after the file has changed on disk. A server
+// that is not installed is skipped.
 func TestServers(t *testing.T) {
-	for language, l := range Languages {
-		for _, command := range l.Commands {
-			name := language + "/" + command[0]
-			t.Run(name, func(t *testing.T) {
-				c, ok := samples[name]
-				if !ok {
-					t.Fatal("the server has no test")
+	tested := map[string]bool{}
+	for name, c := range samples {
+		language, _, _ := strings.Cut(name, "/")
+		tested[language] = true
+		id, command := Languages[language], c.command
+		t.Run(name, func(t *testing.T) {
+			if id == "" {
+				t.Fatal("the language is not in Languages")
+			}
+			if _, err := exec.LookPath(command[0]); err != nil {
+				t.Skip(err)
+			}
+			dir := project(t, c.files)
+			if c.modules != "" {
+				from := os.Getenv(c.modules)
+				if from == "" {
+					t.Skipf("%s is not set", c.modules)
 				}
-				if _, err := exec.LookPath(command[0]); err != nil {
-					t.Skip(err)
-				}
-				dir := project(t, c.files)
-				if c.modules != "" {
-					from := os.Getenv(c.modules)
-					if from == "" {
-						t.Skipf("%s is not set", c.modules)
-					}
-					if err := os.Symlink(from, filepath.Join(dir, "node_modules")); err != nil {
-						t.Fatal(err)
-					}
-				}
-				s, err := Start(dir, command)
-				if err != nil {
+				if err := os.Symlink(from, filepath.Join(dir, "node_modules")); err != nil {
 					t.Fatal(err)
 				}
-				defer s.Close()
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-				defer cancel()
-				at := c.at
-				at.Path = filepath.Join(dir, c.main)
-				if err := s.Warm(ctx, at.Path, l.ID); err != nil {
-					t.Fatal(err)
-				}
-				defs, err := s.Definition(ctx, at, l.ID)
-				if got := show(dir, defs); err != nil || got != c.definition {
-					t.Errorf("definition: got %s, %v, want %s", got, err, c.definition)
-				}
-				if !s.Can(Definitions) || !s.Can(Hovers) {
-					t.Errorf("the server cannot answer: definitions %v, hovers %v", s.Can(Definitions), s.Can(Hovers))
-				}
-				// A server that does not list references is not asked to.
-				if s.Can(References) != (c.references != none) {
-					t.Errorf("the server lists references: %v, want %v", s.Can(References), c.references != none)
-				}
-				refs, err := s.References(ctx, at, l.ID)
-				if got := show(dir, refs); s.Can(References) && (err != nil || got != c.references) {
-					t.Errorf("references: got %s, %v, want %s", got, err, c.references)
-				}
-				hover, err := s.Hover(ctx, at, l.ID)
-				if err != nil || !strings.Contains(hover, c.hover) {
-					t.Errorf("hover: got %q, %v, want it to contain %q", hover, err, c.hover)
-				}
-				// A file that changes on disk is read again.
-				text := strings.Replace(c.files[c.main], "\n", "\n\n", 1)
-				if err := os.WriteFile(at.Path, []byte(text), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				at.Line++
-				defs, err = s.Definition(ctx, at, l.ID)
-				if got := show(dir, defs); err != nil || got != c.definition {
-					t.Errorf("definition after a change: got %s, %v, want %s", got, err, c.definition)
-				}
-			})
+			}
+			s, err := Start(dir, command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			at := c.at
+			at.Path = filepath.Join(dir, c.main)
+			if err := s.Warm(ctx, at.Path, id); err != nil {
+				t.Fatal(err)
+			}
+			defs, err := s.Definition(ctx, at, id)
+			if got := show(dir, defs); err != nil || got != c.definition {
+				t.Errorf("definition: got %s, %v, want %s", got, err, c.definition)
+			}
+			if !s.Can(Definitions) || !s.Can(Hovers) {
+				t.Errorf("the server cannot answer: definitions %v, hovers %v", s.Can(Definitions), s.Can(Hovers))
+			}
+			// A server that does not list references is not asked to.
+			if s.Can(References) != (c.references != none) {
+				t.Errorf("the server lists references: %v, want %v", s.Can(References), c.references != none)
+			}
+			refs, err := s.References(ctx, at, id)
+			if got := show(dir, refs); s.Can(References) && (err != nil || got != c.references) {
+				t.Errorf("references: got %s, %v, want %s", got, err, c.references)
+			}
+			hover, err := s.Hover(ctx, at, id)
+			if err != nil || !strings.Contains(hover, c.hover) {
+				t.Errorf("hover: got %q, %v, want it to contain %q", hover, err, c.hover)
+			}
+			// A file that changes on disk is read again.
+			text := strings.Replace(c.files[c.main], "\n", "\n\n", 1)
+			if err := os.WriteFile(at.Path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at.Line++
+			defs, err = s.Definition(ctx, at, id)
+			if got := show(dir, defs); err != nil || got != c.definition {
+				t.Errorf("definition after a change: got %s, %v, want %s", got, err, c.definition)
+			}
+		})
+	}
+	for language := range Languages {
+		if !tested[language] {
+			t.Errorf("%s has no server with a test", language)
 		}
 	}
 }

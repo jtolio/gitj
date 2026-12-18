@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -104,23 +105,9 @@ func (s *serverSet) stop() {
 	}
 }
 
-// lspHelp lists the servers for gitj -h.
+// lspHelp lists the languages that can have a server, for gitj -h.
 func lspHelp() string {
-	var b strings.Builder
-	for _, language := range slices.Sorted(func(yield func(string) bool) {
-		for l := range lsp.Languages {
-			if !yield(l) {
-				return
-			}
-		}
-	}) {
-		var commands []string
-		for _, c := range lsp.Languages[language].Commands {
-			commands = append(commands, strings.Join(c, " "))
-		}
-		fmt.Fprintf(&b, "    %-12s%s\n", language, strings.Join(commands, ", or "))
-	}
-	return b.String()
+	return "    " + strings.Join(slices.Sorted(maps.Keys(lsp.Languages)), ", ") + "\n"
 }
 
 // precise is a question about a name that a language server can answer:
@@ -154,7 +141,7 @@ func (a *App) precise(s symbol) (precise, bool) {
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(a.rev.dir, file)
 	}
-	return precise{s, a.rev.dir, file, lsp.Languages[language].ID, command}, true
+	return precise{s, a.rev.dir, file, lsp.Languages[language], command}, true
 }
 
 // ask starts the server if need be and finds the position of the name

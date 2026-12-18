@@ -750,7 +750,8 @@ Config files:
   [lsp "go"]
     command     the command that starts the language server for a language.
                 Without this setting, gitj runs no server for the language.
-                The languages, and the commands that gitj is tested with:
+                The README lists the commands that gitj is tested with.
+                The languages are:
 `+lspHelp())
 		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
 	}

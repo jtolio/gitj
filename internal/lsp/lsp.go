@@ -529,37 +529,26 @@ func contents(raw json.RawMessage) (string, error) {
 	return "", errors.New("unknown hover contents")
 }
 
-// Language says how to run a language server for a language.
-type Language struct {
-	ID string // the name of the language in the protocol
-	// Commands each start a server with its default settings.
-	Commands [][]string
+// Languages holds the name that the protocol has for each language that
+// a server can be run for, by the name that the nav package has for it.
+// The tests of this package ask a server of each language about a small
+// project, and a language is listed here only once one has passed.
+var Languages = map[string]string{
+	"bash":       "shellscript",
+	"c":          "c",
+	"cpp":        "cpp",
+	"dart":       "dart",
+	"go":         "go",
+	"java":       "java",
+	"javascript": "javascript",
+	"lua":        "lua",
+	"php":        "php",
+	"python":     "python",
+	"ruby":       "ruby",
+	"rust":       "rust",
+	"starlark":   "starlark",
+	"swift":      "swift",
+	"tsx":        "typescriptreact",
+	"typescript": "typescript",
+	"zig":        "zig",
 }
-
-// Languages holds the well-known servers by the name that the nav
-// package has for a language. The tests of this package ask each of
-// them about a small project, and a server is listed here only once it
-// has passed.
-var Languages = map[string]Language{
-	"bash":       {"shellscript", [][]string{{"bash-language-server", "start"}}},
-	"c":          {"c", [][]string{{"clangd"}}},
-	"cpp":        {"cpp", [][]string{{"clangd"}}},
-	"dart":       {"dart", [][]string{{"dart", "language-server"}}},
-	"go":         {"go", [][]string{{"gopls"}}},
-	"java":       {"java", [][]string{{"jdtls"}}},
-	"javascript": {"javascript", typescript},
-	"lua":        {"lua", [][]string{{"lua-language-server"}}},
-	"php":        {"php", [][]string{{"intelephense", "--stdio"}}},
-	"python":     {"python", [][]string{{"pyright-langserver", "--stdio"}, {"pylsp"}}},
-	"ruby":       {"ruby", [][]string{{"ruby-lsp"}, {"solargraph", "stdio"}}},
-	"rust":       {"rust", [][]string{{"rust-analyzer"}}},
-	"starlark":   {"starlark", [][]string{{"starpls", "server"}}},
-	"swift":      {"swift", [][]string{{"sourcekit-lsp"}}},
-	"tsx":        {"typescriptreact", typescript},
-	"typescript": {"typescript", typescript},
-	"zig":        {"zig", [][]string{{"zls"}}},
-}
-
-// typescript-language-server works with the TypeScript of a project up
-// to version 6. From version 7 on, the compiler is a server itself.
-var typescript = [][]string{{"typescript-language-server", "--stdio"}, {"tsc", "--lsp", "--stdio"}}
