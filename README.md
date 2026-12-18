@@ -191,6 +191,9 @@ A changed file is shown as a diff, side by side or combined.
 - Added and removed lines have a green or red background.
 - A line that was edited is shown once on each side, with the changed words
   marked.
+- A block whose indentation alone changed, as when the braces around it were
+  removed, stays in place. Each of its lines is an edited line with the
+  indentation that it gained or lost marked.
 - Lines that moved, within the file or to another changed file, have a magenta
   background where they left and a cyan one where they arrived, and an arrow
   beside the line number. The arrow points to the other

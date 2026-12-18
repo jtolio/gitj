@@ -432,3 +432,58 @@ func TestMerge3(t *testing.T) {
 		}
 	}
 }
+
+// A block that loses the braces around it changes in its indentation
+// only. Two of its lines equal other lines of the block at their new
+// indentation: the report in the first check with the one in the second.
+// The lines still pair with the ones that they became. Closing braces
+// all look alike without their indentation, so the one that goes at the
+// end is the first of them and not the last.
+func TestReindentedBlockStaysInPlace(t *testing.T) {
+	f := &File{
+		Old: lines(`
+func run() {
+    {
+        if err := open(name); err != nil {
+            if verbose {
+                report(err)
+            }
+        }
+        value := compute(name)
+        if err := write(value); err != nil {
+            report(err)
+        }
+    }
+}
+`),
+		New: lines(`
+func run() {
+    if err := open(name); err != nil {
+        if verbose {
+            report(err)
+        }
+    }
+    value := compute(name)
+    if err := write(value); err != nil {
+        report(err)
+    }
+}
+`),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  func run() {
+-     {
+~     [    ]if err := open(name); err != nil { =>     if err := open(name); err != nil {
+~         [    ]if verbose { =>         if verbose {
+~             [    ]report(err) =>             report(err)
+~         [    ]} =>         }
+~     [    ]} =>     }
+~     [    ]value := compute(name) =>     value := compute(name)
+~     [    ]if err := write(value); err != nil { =>     if err := write(value); err != nil {
+~         [    ]report(err) =>         report(err)
+-         }
+      }
+  }
+`)
+}

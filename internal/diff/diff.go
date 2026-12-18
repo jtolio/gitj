@@ -93,6 +93,7 @@ func Files(files []*File) {
 	matches := make([]match, len(files))
 	for i, f := range files {
 		matches[i] = lineDiff(f.Old, f.New)
+		realign(f.Old, f.New, matches[i])
 	}
 	movedTo, movedFrom := findMoves(files, matches)
 	for i, f := range files {
@@ -113,9 +114,10 @@ func Files(files []*File) {
 	}
 }
 
-// match is the alignment of the unchanged lines of a file. oldTo holds,
-// for each old line, the new line it equals, or -1 for a deleted line.
-// newFrom is the inverse, with -1 for an inserted line.
+// match is the alignment of the lines of a file that stayed in place.
+// oldTo holds, for each old line, the new line that it is, or -1 for a
+// deleted line. newFrom is the inverse, with -1 for an inserted line. An
+// aligned line is unchanged, or changed in its indentation only.
 type match struct {
 	oldTo, newFrom []int
 }
@@ -137,6 +139,99 @@ func lineDiff(a, b []string) match {
 		}
 	}
 	return m
+}
+
+// realign aligns the lines of a block whose indentation changed, as when
+// the code around it was removed, with the lines that they became.
+//
+// The line diff aligns equal lines only. In such a block it finds the few
+// lines that happen to equal other lines of the block at their new
+// indentation, and aligns those, which leaves the lines that they really
+// became without a partner. So the lines are aligned a second time
+// without their indentation. A run of lines that this pairs and the line
+// diff did not replaces what the line diff aligned in its place, when it
+// aligns more lines than it undoes. It does not replace the alignment of
+// a line with letters or digits outside of the run, because a block that
+// passed such a line has moved, which findMoves shows.
+func realign(a, b []string, m match) {
+	if !slices.Contains(m.oldTo, -1) || !slices.Contains(m.newFrom, -1) {
+		return
+	}
+	trim := func(lines []string) []string {
+		out := make([]string, len(lines))
+		for i, l := range lines {
+			out[i] = strings.TrimLeft(l, " \t")
+		}
+		return out
+	}
+	loose := make([]int, len(a)) // the alignment without indentation
+	for i := range loose {
+		loose[i] = -1
+	}
+	for _, e := range textdiff.Edits(joinLines(trim(a)), joinLines(trim(b))) {
+		if e.Op == zdiff.Match {
+			loose[e.LineNoX] = e.LineNoY
+		}
+	}
+	for i := 0; i < len(a); i++ {
+		j := loose[i]
+		if j < 0 || a[i] == b[j] {
+			continue
+		}
+		// The run goes from this line, whose indentation changed, to the
+		// last such line that follows without a gap.
+		n := 1
+		for k := 1; i+k < len(a) && loose[i+k] == j+k; k++ {
+			if a[i+k] != b[j+k] {
+				n = k + 1
+			}
+		}
+		// undo lists the old lines whose alignment the run replaces:
+		// those of its own lines, and those that cross it. moved says
+		// that the run crosses a line with text.
+		var undo []int
+		gained, changed, moved := 0, 0, false
+		for k := range n {
+			if m.oldTo[i+k] != j+k {
+				gained++
+			}
+			if a[i+k] != b[j+k] {
+				changed += weight(a[i+k])
+			}
+			if p := m.oldTo[i+k]; p >= 0 && p != j+k {
+				undo = append(undo, i+k)
+			}
+			if p := m.newFrom[j+k]; p >= 0 && p != i+k {
+				undo = append(undo, p)
+			}
+		}
+		for x := i - 1; x >= 0; x-- {
+			if p := m.oldTo[x]; p >= 0 && p < j {
+				break
+			} else if p >= j+n {
+				undo, moved = append(undo, x), moved || weight(a[x]) > 0
+			}
+		}
+		for x := i + n; x < len(a); x++ {
+			if p := m.oldTo[x]; p >= j+n {
+				break
+			} else if p >= 0 && p < j {
+				undo, moved = append(undo, x), moved || weight(a[x]) > 0
+			}
+		}
+		slices.Sort(undo)
+		undo = slices.Compact(undo)
+		// A run of little text does not undo what the line diff found.
+		if !moved && gained > len(undo) && (len(undo) == 0 || changed >= minMoveWeight) {
+			for _, x := range undo {
+				m.newFrom[m.oldTo[x]], m.oldTo[x] = -1, -1
+			}
+			for k := range n {
+				m.oldTo[i+k], m.newFrom[j+k] = j+k, i+k
+			}
+		}
+		i += n - 1
+	}
 }
 
 func joinLines(lines []string) string {
@@ -295,7 +390,19 @@ func buildRows(f *File, m match, movedTo, movedFrom []*Move) []Row {
 	var rows []Row
 	for i, j := 0, 0; i < len(f.Old) || j < len(f.New); {
 		if i < len(f.Old) && m.oldTo[i] == j {
-			rows = append(rows, Row{Kind: Context, Old: i, New: j})
+			r := Row{Kind: Context, Old: i, New: j}
+			if f.Old[i] != f.New[j] {
+				// Only the indentation changed. The side with more of it
+				// has the surplus marked.
+				r.Kind = Change
+				old, new := len(f.Old[i])-len(strings.TrimLeft(f.Old[i], " \t")), len(f.New[j])-len(strings.TrimLeft(f.New[j], " \t"))
+				if old > new {
+					r.OldMarks = []Mark{{new, old}}
+				} else {
+					r.NewMarks = []Mark{{old, new}}
+				}
+			}
+			rows = append(rows, r)
 			i, j = i+1, j+1
 			continue
 		}
