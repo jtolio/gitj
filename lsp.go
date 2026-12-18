@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image/color"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,26 +21,22 @@ import (
 // serverSet holds the language servers of this run.
 type serverSet struct {
 	mu sync.Mutex
-	// commands holds the command for each language that was asked for,
-	// or nil for a language without an installed server.
+	// commands holds the command that the config file sets for a
+	// language. A language without one has no server.
 	commands map[string][]string
-	// configured holds the commands that the config file sets, by
-	// language. An empty one turns the server of a language off.
-	configured map[string][]string
-	running    map[string]*lsp.Server // by command and directory
-	warming    map[string]bool        // servers that are being started
+	running  map[string]*lsp.Server // by command and directory
+	warming  map[string]bool        // servers that are being started
 	// failed holds the commands whose server did not start, which are
 	// not tried again.
 	failed map[string]bool
 }
 
-var servers = serverSet{commands: map[string][]string{}, running: map[string]*lsp.Server{}, warming: map[string]bool{}, failed: map[string]bool{}}
+var servers = serverSet{running: map[string]*lsp.Server{}, warming: map[string]bool{}, failed: map[string]bool{}}
 
 // configure takes the [lsp "language"] sections of the config file. The
-// command of a section replaces the default one, and an empty command
-// turns the server off.
+// command of a section starts the server for that language.
 func (s *serverSet) configure(conf forge.Config) error {
-	s.configured = map[string][]string{}
+	s.commands = map[string][]string{}
 	for section, settings := range conf {
 		language, ok := strings.CutPrefix(section, "lsp ")
 		if !ok {
@@ -55,7 +50,7 @@ func (s *serverSet) configure(conf forge.Config) error {
 			if name != "command" {
 				return fmt.Errorf("config file: [%s] has no setting %q, see gitj -h", section, name)
 			}
-			s.configured[language] = strings.Fields(value)
+			s.commands[language] = strings.Fields(value)
 		}
 	}
 	return nil
@@ -66,23 +61,10 @@ func (s *serverSet) configure(conf forge.Config) error {
 func (s *serverSet) command(language string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if command, ok := s.commands[language]; ok {
+	if command := s.commands[language]; len(command) > 0 && !s.failed[strings.Join(command, " ")] {
 		return command
 	}
-	candidates := lsp.Languages[language].Commands
-	if command, ok := s.configured[language]; ok {
-		candidates = [][]string{command}
-	}
-	var found []string
-	for _, c := range candidates {
-		if len(c) > 0 && found == nil && !s.failed[strings.Join(c, " ")] {
-			if _, err := exec.LookPath(c[0]); err == nil {
-				found = c
-			}
-		}
-	}
-	s.commands[language] = found
-	return found
+	return nil
 }
 
 func serverKey(command []string, dir string) string { return strings.Join(command, " ") + "\x00" + dir }
@@ -156,7 +138,8 @@ func (p precise) name() string { return filepath.Base(p.command[0]) }
 
 // precise reports whether there is a language server to ask about a
 // name, and how. There is for the new side of a review whose files are
-// the ones checked out, in a language whose server is installed. What the
+// the ones checked out, in a language that the config file names a
+// server for. What the
 // server can answer, and whether it is ready to, is for can to say.
 func (a *App) precise(s symbol) (precise, bool) {
 	if a.rev == nil || a.rev.dir == "" || s.old {
@@ -290,15 +273,12 @@ func (a *App) warm() {
 		servers.mu.Lock()
 		delete(servers.warming, key)
 		if err != nil {
-			// The next command for the language gets its turn.
 			servers.failed[strings.Join(p.command, " ")] = true
-			clear(servers.commands)
 		}
 		servers.mu.Unlock()
 		a.apply <- func() {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "gitj: %s: %v\n", p.name(), err)
-				a.warm()
 			}
 		}
 		a.win.Invalidate()

@@ -532,8 +532,7 @@ func contents(raw json.RawMessage) (string, error) {
 // Language says how to run a language server for a language.
 type Language struct {
 	ID string // the name of the language in the protocol
-	// Commands start a server with its default settings. The first one
-	// whose program is installed is used.
+	// Commands each start a server with its default settings.
 	Commands [][]string
 }
 

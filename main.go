@@ -748,10 +748,9 @@ Config files:
     on without the setting.
 `+viewHelp()+`
   [lsp "go"]
-    command     the command that starts the language server for a language,
-                instead of the default one. An empty command turns the
-                server off. The languages and their default commands, of
-                which gitj runs the first that is installed:
+    command     the command that starts the language server for a language.
+                Without this setting, gitj runs no server for the language.
+                The languages, and the commands that gitj is tested with:
 `+lspHelp())
 		fmt.Fprint(flag.CommandLine.Output(), keyHelp)
 	}

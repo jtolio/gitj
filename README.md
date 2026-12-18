@@ -250,11 +250,18 @@ has no answer, the box shows the definitions with that name as before. A
 definition outside of the repository, such as one of a standard library,
 opens in the file panel from disk.
 
-gitj runs a server when all of these hold:
+Language servers are off until the config file names one. A section for a
+language sets the command that starts its server:
 
-- A server for the language of the file is installed. gitj looks for the
-  well-known one of each language on `PATH` and starts it with its default
-  settings. The table below lists them.
+```
+[lsp "go"]
+    command = gopls
+[lsp "cpp"]
+    command = clangd
+```
+
+gitj then asks the server when both of these hold:
+
 - The files of the newest selected commit are the files on disk. That is the
   top row of uncommitted changes, or HEAD while nothing is uncommitted. A
   server reads files from disk, so it cannot answer for other commits. To
@@ -268,27 +275,29 @@ and "LSP ✓" in green from then on. Until then the menu has no entries for the
 server, and the box under the pointer shows the definitions by name. An entry is there only for
 what the server says it can answer.
 
-| Language | Server |
-|---|---|
-| Bash | `bash-language-server start` |
-| C, C++ | `clangd` |
-| Dart | `dart language-server` |
-| Go | `gopls` |
-| Java | `jdtls` |
-| JavaScript, TypeScript, TSX | `typescript-language-server --stdio`, or `tsc --lsp --stdio` |
-| Lua | `lua-language-server` |
-| PHP | `intelephense --stdio` |
-| Python | `pyright-langserver --stdio`, or `pylsp` |
-| Ruby | `ruby-lsp`, or `solargraph stdio` |
-| Rust | `rust-analyzer` |
-| Starlark | `starpls server` |
-| Swift | `sourcekit-lsp` |
-| Zig | `zls` |
+These are the names of the languages for a section, and the commands that
+gitj is tested with:
 
-Where a language has two, gitj runs the first that is installed, and the
-second when the first does not start. `typescript-language-server` needs the
-TypeScript of the project to be older than version 7, and `tsc` is a server
-from version 7 on.
+| Section | Command |
+|---|---|
+| `bash` | `bash-language-server start` |
+| `c`, `cpp` | `clangd` |
+| `dart` | `dart language-server` |
+| `go` | `gopls` |
+| `java` | `jdtls` |
+| `javascript`, `typescript`, `tsx` | `typescript-language-server --stdio`, or `tsc --lsp --stdio` |
+| `lua` | `lua-language-server` |
+| `php` | `intelephense --stdio` |
+| `python` | `pyright-langserver --stdio`, or `pylsp` |
+| `ruby` | `ruby-lsp`, or `solargraph stdio` |
+| `rust` | `rust-analyzer` |
+| `starlark` | `starpls server` |
+| `swift` | `sourcekit-lsp` |
+| `zig` | `zls` |
+
+`typescript-language-server` needs the TypeScript of the project to be older
+than version 7, and `tsc` is a server from version 7 on. A header file,
+`.h`, counts as `cpp`.
 
 A server answers as well as it understands the build. Without a
 `compile_commands.json`, clangd lists the references in one file only, and
@@ -301,14 +310,6 @@ worktree: rust-analyzer builds into `target`, clangd keeps an index in
 After files change on disk, "Refresh" reads them again. Until then the lines
 that gitj shows and the lines that the server reads can differ.
 
-The config file sets another command for a language, or none:
-
-```
-[lsp "go"]
-    command = gopls -remote=auto
-[lsp "python"]
-    command =
-```
 
 ## Merge requests
 
@@ -449,7 +450,7 @@ need a directory with TypeScript 5 or 6 in it:
 GITJ_TEST_TYPESCRIPT_5=/path/to/node_modules
 ```
 
-A server is in the table above only once its test has passed.
+A command is in the table above only once its test has passed.
 
 The GitLab backend has a test against a real merge request. It runs when these
 are set:
