@@ -390,17 +390,24 @@ type commitRange struct {
 // is the tip of the history and holds no commits.
 func (h *historyPanel) selectedRange() commitRange {
 	s := commitRange{base: h.hist.Tip, head: h.hist.Tip, version: h.version}
-	s.name, _ = h.selectionID()
 	switch {
 	case h.version >= 0:
 		from, to := h.versionRange()
 		s.base, s.head = repo.ParseHash(from), repo.ParseHash(to)
-		s.name = fmt.Sprintf("version %d", h.version+1)
 	case len(h.sel) > 0:
 		s.base, s.head = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent, h.hist.Commits[h.sel[0]].Hash
 		for _, i := range h.sel {
 			s.commits = append(s.commits, h.hist.Commits[i].Hash)
 		}
+	}
+	// The name is short, because the header shows two of them.
+	switch short := func(hash repo.Hash) string { return hash.String()[:8] }; {
+	case h.version >= 0:
+		s.name = fmt.Sprintf("version %d", h.version+1)
+	case len(h.sel) > 1:
+		s.name = short(s.base) + ".." + short(s.head)
+	default:
+		s.name = short(s.head)
 	}
 	return s
 }
@@ -735,12 +742,17 @@ func (a *App) layoutHistory(gtx C) D {
 					layout.Rigid(a.label(title, colDim).Layout),
 					layout.Rigid(func(gtx C) D {
 						// A comparison has two selections and so no one ID.
-						// Its buttons take the place of the ID.
+						// Its buttons and their names take the place of the
+						// ID, where they stay in view whatever file is open.
 						if h.pinned != nil {
+							compared := "Comparing " + h.pinned.name + " with " + h.selectedRange().name
 							return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D {
 								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 									a.headerButton(&h.swap, "Swap", false, a.swapCompare),
-									a.headerButton(&h.endCompare, "End compare", false, a.endCompare))
+									a.headerButton(&h.endCompare, "End compare", false, a.endCompare),
+									layout.Rigid(func(gtx C) D {
+										return layout.Inset{Left: 16}.Layout(gtx, a.label(compared, colForge).Layout)
+									}))
 							})
 						}
 						// The ID can be selected with the mouse and copied
@@ -968,6 +980,8 @@ func (a *App) commitRow(gtx C, k int) D {
 				switch {
 				case h.selected[i]:
 					fillRect(gtx, image.Rectangle{Max: size}, colSelected)
+				case h.pinnedRows[i]:
+					fillRect(gtx, image.Rectangle{Max: size}, colPinned)
 				case i == h.cursor && a.focus == panelHistory:
 					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
 				}
@@ -1036,13 +1050,16 @@ func (a *App) versionRow(gtx C, v int) D {
 		return layout.Background{}.Layout(gtx,
 			func(gtx C) D {
 				size := gtx.Constraints.Min
+				pinned := h.pinned != nil && h.pinned.version == v
 				switch {
 				case v == h.version:
 					fillRect(gtx, image.Rectangle{Max: size}, colSelected)
+				case pinned:
+					fillRect(gtx, image.Rectangle{Max: size}, colPinned)
 				case h.cursor == -(len(mr.Versions)-v) && a.focus == panelHistory:
 					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
 				}
-				if h.pinned != nil && h.pinned.version == v {
+				if pinned {
 					pinnedMark(gtx, size.Y)
 				}
 				return D{Size: size}
@@ -1095,7 +1112,8 @@ func (a *App) versionRow(gtx C, v int) D {
 
 // pinnedMark draws the bar at the left of a row of the given height that
 // marks it as a part of the selection that the current one is compared
-// with.
+// with. Such a row also has a background of its own, unless it is
+// selected too.
 func pinnedMark(gtx C, height int) {
 	fillRect(gtx, image.Rect(0, 0, gtx.Dp(4), height), colForge)
 }

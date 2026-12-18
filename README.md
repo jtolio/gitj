@@ -112,14 +112,14 @@ merged keep the line to their fork point.
 To see how one selection differs from another, such as a commit before and
 after it was amended, or a branch before and after a rebase:
 
-1. Select the first one, right-click it, and choose "Compare with…". A bar
-   at the left marks its rows from then on. It also stays selected, so the
-   comparison starts without a difference.
+1. Select the first one, right-click it, and choose "Compare with…". Its
+   rows have an orange bar at the left and an amber background from then on.
+   It also stays selected, so the comparison starts without a difference.
 2. Select the second one. The files show the difference from the first
    selection to the second.
 
-The header then has "Swap", which exchanges the two, and "End compare", which
-goes back to the review of one selection. Escape ends the comparison too.
+The header then names the two selections, and has "Swap", which exchanges
+them, and "End compare", which goes back to the review of one selection. Escape ends the comparison too.
 Until then, every selection is compared with the marked one.
 
 Where the two selections start from different commits, "All changes | Author's

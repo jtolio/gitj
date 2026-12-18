@@ -44,6 +44,7 @@ var (
 	colPanelHead    = rgb(0x2a2b2f)
 	colHandle       = rgb(0x35373b)
 	colSelected     = rgb(0x2d4f7c)
+	colPinned       = rgb(0x5a3d1c) // the selection that another is compared with
 	colCursor       = rgb(0x37373d)
 	colHover        = rgb(0x45474d)
 	colButtonBorder = rgb(0x7a8296)
