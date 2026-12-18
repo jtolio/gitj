@@ -100,10 +100,38 @@ merged keep the line to their fork point.
 - Click a commit to select it. Click it again to clear the selection.
 - Shift-click another commit to select every commit between the two, when a
   chain of parent links connects them.
-- The header shows the hash of the selected commit, or the range that a longer
-  selection is compared over. A click on it selects it, a drag selects a part, and "Copy" copies it.
+- The header shows the start of the hash of the selected commit, or of the two
+  ends of the range that a longer selection is compared over. A click on it
+  selects it, and ctrl-C or "Copy" then copies the hashes in full. A drag
+  selects a part.
 - "Branches | Merges only" hides the commits of merged branches, so that each
   merge is one row. The arrow on a merge row opens that one branch.
+
+### Comparing two selections
+
+To see how one selection differs from another, such as a commit before and
+after it was amended, or a branch before and after a rebase:
+
+1. Select the first one, right-click it, and choose "Compare with…". A bar
+   at the left marks its rows from then on. It also stays selected, so the
+   comparison starts without a difference.
+2. Select the second one. The files show the difference from the first
+   selection to the second.
+
+The header then has "Swap", which exchanges the two, and "End compare", which
+goes back to the review of one selection. Escape ends the comparison too.
+Until then, every selection is compared with the marked one.
+
+Where the two selections start from different commits, "All changes | Author's
+changes" chooses what the comparison shows. "All changes" is the difference
+between the newest commits of the two, which includes what the other starting
+point brought in. "Author's changes" shows the first selection as it would be
+on the starting point of the second, and leaves out files that differ only
+because of that.
+
+A commit that no branch leads to any longer, as after an amend, is not in the
+history. Name it on the command line to have it there: `gitj topic topic@{1}`
+shows a branch with what it was before its last change.
 
 The window opens with the 1000 most recent commits. The rest load in the
 background, 1000 at a time, up to the number that `-n` sets. The last row says
@@ -341,12 +369,9 @@ Keep the file out of version control. This repository's `.gitignore` lists it.
   it has a row below that. GitLab records a version on every push. Selecting
   the merge request reviews its current version as a whole. Selecting an
   earlier version reviews that one.
-- Shift-click a second version to compare the two. "All changes | Author's
-  changes" chooses what the comparison shows when the merge request was rebased
-  between them. "All changes" is the difference between the heads of the two
-  versions, which includes what the new base brought in. "Author's changes"
-  shows the older version as it would be on the base of the newer one, and
-  leaves out files that differ only because of the rebase.
+- To compare two versions, right-click one, choose "Compare with…", and
+  select the other, as for any two selections. A version can be compared with
+  commits as well.
 - In the graph, labels mark the head of each version and the base of the merge
   request. Commits outside the merge request are dimmed.
 - The first tree entry shows the title, state, author, branches, approvals and

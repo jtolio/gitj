@@ -120,14 +120,17 @@ type review struct {
 	reread bool
 	// scope says which threads of the merge request belong to the
 	// review. commit is set for scopeCommit and version for scopeVersion.
-	// compare holds the numbers of two versions that are compared.
 	scope   int
 	commit  string
 	version int
-	compare [2]int
+	// compared names the two selections of a comparison, and is empty
+	// for a review of one selection. rebased says that they have
+	// different bases.
+	compared string
+	rebased  bool
 	// commentable says that the forge takes new comments on this diff.
 	commentable bool
-	// rebase is set when two versions with different bases are compared
+	// rebase is set when two selections with different bases are compared
 	// without what the rebase between them brought in. It holds the base
 	// of the older and of the newer version. oldContent, parallel to
 	// changes, then holds the old side of a file where it is not a file
@@ -189,7 +192,7 @@ func newApp(w *app.Window, r *repo.Repo, conf forge.Config, limit int, all bool,
 	}
 	switch {
 	case mr != nil:
-		a.selectVersion(len(mr.Versions)-1, false)
+		a.selectVersion(len(mr.Versions) - 1)
 		return a, nil
 	case rev != "" && a.history.hist.Mainline >= 0:
 		// A revision named on the command line is the one to review.
@@ -281,27 +284,30 @@ func (a *App) startReview() {
 		}
 	}
 	if h.version >= 0 {
-		// A row of the merge request is selected: one version, or two
-		// versions to compare.
+		// A row of the merge request is selected, which is one version.
 		from, to := h.versionRange()
 		rev.from, rev.to = repo.ParseHash(from), repo.ParseHash(to)
 		rev.scope, rev.version = scopeVersion, h.version
 		if h.version == len(a.mr.Versions)-1 {
 			rev.scope, rev.commentable = scopeReview, true
 		}
-		if h.compare >= 0 {
-			rev.scope, rev.commentable = scopeNone, false
-			lo, hi := min(h.version, h.compare), max(h.version, h.compare)
-			rev.compare = [2]int{lo + 1, hi + 1}
-			if oldBase, newBase := a.mr.Versions[lo].Base, a.mr.Versions[hi].Base; a.excludeRebase && oldBase != newBase {
-				rev.rebase = &[2]repo.Hash{repo.ParseHash(oldBase), repo.ParseHash(newBase)}
-			}
-		}
 		rev.commits = rev.commits[:0]
 		for i, c := range h.hist.Commits {
 			if h.selected[i] {
 				rev.commits = append(rev.commits, c.Hash)
 			}
+		}
+	}
+	if p := h.pinned; p != nil {
+		// The selection is compared with the one that was pinned: the
+		// diff runs from the head of that one to the head of this one.
+		// Comments belong to the diff of one selection, so there are none.
+		now := h.selectedRange()
+		rev.from, rev.to = p.head, now.head
+		rev.scope, rev.commit, rev.commentable = scopeNone, "", false
+		rev.compared, rev.rebased = p.name+" with "+now.name, p.base != now.base
+		if a.excludeRebase && rev.rebased {
+			rev.rebase = &[2]repo.Hash{p.base, now.base}
 		}
 	}
 	a.gen++
@@ -582,9 +588,12 @@ func (a *App) key(name key.Name, shift bool) {
 	case "[":
 		a.nextChangedFile(-1)
 	case key.NameEscape:
-		if a.nav.open {
+		switch {
+		case a.nav.open:
 			a.resetResults()
-		} else {
+		case a.history.pinned != nil:
+			a.endCompare()
+		default:
 			a.selectCommits(nil, -1)
 		}
 	default:
@@ -659,6 +668,8 @@ Mouse:
   middle-click elsewhere  paste what was last selected in gitj (needs wl-copy, xclip or xsel)
   right-click             menu to copy the selection, a path, or a commit's hash or subject,
                           and in a merge request to comment on a line or on the selected lines
+  right-click a commit    "Compare with…" also keeps the selection to compare the next one with.
+                          "Swap" exchanges the two, and "End compare" reviews one again
   right-click a name      also find the lines with that word, or the definitions with that name,
                           and with a language server go to its definition or list its references
   ctrl-click a name       go to its definition with a language server, or else find the
@@ -701,7 +712,7 @@ Keys:
   u                       list the references to that name (language server)
   Backspace               go back to where the last jump came from (shift goes forward)
   Enter                   show the line of the result at the cursor
-  Escape                  close the results, or clear the commit selection
+  Escape                  close the results, end a comparison, or clear the commit selection
   ?                       show this list, any key or click closes it
 `
 

@@ -86,10 +86,34 @@ func rowAt(l *widget.List, y float32, rowHeight int) int {
 
 func (a *App) commitMenu(i int) {
 	c := a.history.hist.Commits[i]
-	a.openMenu(
-		menuItem{"Copy hash", func(gtx C) { a.copyText(gtx, c.Hash.String()) }},
-		menuItem{"Copy subject", func(gtx C) { a.copyText(gtx, c.Subject) }},
-	)
+	items := []menuItem{
+		{"Copy hash", func(gtx C) { a.copyText(gtx, c.Hash.String()) }},
+		{"Copy subject", func(gtx C) { a.copyText(gtx, c.Subject) }},
+	}
+	a.openMenu(append(items, a.compareItems(a.history.selected[i], func() { a.pickCommit(i, false, false) })...)...)
+}
+
+// versionMenu opens the menu of the row of a version of the merge request.
+func (a *App) versionMenu(v int) {
+	a.openMenu(a.compareItems(v == a.history.version, func() { a.selectVersion(v) })...)
+}
+
+// compareItems returns the menu items of a row of the history that start
+// a comparison, or act on the one under way. A row that is not selected
+// is selected first, with pick.
+func (a *App) compareItems(selected bool, pick func()) []menuItem {
+	if a.history.pinned != nil {
+		return []menuItem{
+			{"Swap", func(C) { a.swapCompare() }},
+			{"End compare", func(C) { a.endCompare() }},
+		}
+	}
+	return []menuItem{{"Compare with…", func(C) {
+		if !selected {
+			pick()
+		}
+		a.compareWith()
+	}}}
 }
 
 func (a *App) treeMenu(n *node) {

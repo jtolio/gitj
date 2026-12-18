@@ -386,31 +386,31 @@ func (a *App) infoRows(cols int) []*textRow {
 		return rows
 	}
 
-	// An earlier version, or two versions compared, start with a note
+	// An earlier version, or two selections compared, start with a note
 	// on what the diff shows.
 	if title := a.rev.title(a.mr); title != "" {
 		add(seg(title, colForge))
-		if a.rev.compare != [2]int{} {
+		if a.rev.compared != "" {
 			// The note says which of the two comparisons is shown, and
 			// points to the switch between them.
 			var note string
 			switch {
-			case a.rev.from == a.rev.to && !a.history.rebased():
-				note = "The two versions are identical: they have the same commits on the same base, so there is " +
-					"nothing to show. A forge may record a new version without any change to the code."
+			case a.rev.from == a.rev.to && !a.rev.rebased:
+				note = "The two selections end at the same commit on the same base, so there is nothing to show. " +
+					"Select other commits to compare them with the ones that are marked with a bar."
 			case a.rev.from == a.rev.to:
-				note = "The two versions have the same commits. Only the base that the merge request is compared " +
-					"with moved between them, so no file differs."
-			case !a.history.rebased():
-				note = "The two versions have the same base, so the files show the difference between their heads."
+				note = "The two selections end at the same commit. Only the base that they start from differs, " +
+					"so no file differs."
+			case !a.rev.rebased:
+				note = "The two selections have the same base, so the files show the difference between their heads."
 			case a.rev.rebase != nil:
-				note = "The merge request was rebased between the two versions. The files show only what its author " +
-					"changed between them: the older version is shown as it would be on the base of the newer one. " +
+				note = "The two selections have different bases. The files show only what differs between their " +
+					"own changes: the first one is shown as it would be on the base of the second. " +
 					"The switch \"All changes\" in the header of the history shows the difference between the heads, " +
-					"which includes the changes that the new base brought in."
+					"which includes the changes that the other base brought in."
 			default:
-				note = "The merge request was rebased between the two versions. The files show the difference between " +
-					"their heads, which includes the changes that the new base brought in. The switch \"Author's " +
+				note = "The two selections have different bases. The files show the difference between " +
+					"their heads, which includes the changes that the other base brought in. The switch \"Author's " +
 					"changes\" in the header of the history leaves those out."
 			}
 			for _, line := range wrap(note, cols) {

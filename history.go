@@ -56,11 +56,17 @@ type historyPanel struct {
 	// The merge request has rows of its own above the commits: one for
 	// its current version, then one for each earlier version, newest
 	// first. version is the index of the selected version in the
-	// versions of the merge request, or -1. compare is a second version
-	// that the selected one is compared with, or -1.
-	version, compare int
+	// versions of the merge request, or -1.
+	version int
+	// pinned is the selection that the current one is compared with, or
+	// nil. pinnedRows flags its commits. swap and endCompare are the
+	// buttons that the comparison has in the header.
+	pinned           *commitRange
+	pinnedRows       []bool
+	swap, endCompare widget.Clickable
 	rebaseToggle     [2]widget.Clickable
 	versionList      widget.List
+	versionHeight    int // height of a row of a version in pixels, as last laid out
 	// versionsSplit divides the panel between the rows of the merge
 	// request and the commits. Until its handle is dragged, the rows of
 	// the merge request get the height of up to five of them.
@@ -313,6 +319,7 @@ func (a *App) showHistory(hist *repo.History) {
 	h.arrows = make([]widget.Clickable, len(hist.Commits))
 	h.cursor = cursor
 	h.setSelection(sel, anchor)
+	h.markPinned()
 	h.arrange()
 	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
 		h.list.Position.First = h.pos[top]
@@ -365,22 +372,97 @@ func (h *historyPanel) markMR(mr *forge.Review) {
 }
 
 // versionRange returns the commits that the diff of the selected version
-// runs between, or of the two versions that are compared.
+// runs between.
 func (h *historyPanel) versionRange() (from, to string) {
-	versions := h.mr.Versions
-	if h.compare >= 0 {
-		return versions[min(h.version, h.compare)].Head, versions[max(h.version, h.compare)].Head
-	}
-	return versions[h.version].Base, versions[h.version].Head
+	v := h.mr.Versions[h.version]
+	return v.Base, v.Head
 }
 
-// rebased reports whether two versions are compared that have different
-// bases.
-func (h *historyPanel) rebased() bool {
-	if h.mr == nil || h.version < 0 || h.compare < 0 {
-		return false
+// commitRange is a selection as the commits after base up to head.
+type commitRange struct {
+	base, head repo.Hash
+	name       string      // for a title, such as "version 2" or a hash
+	version    int         // the version of the merge request that it is, or -1
+	commits    []repo.Hash // the selected commits otherwise, newest first
+}
+
+// selectedRange returns the current selection. With nothing selected, it
+// is the tip of the history and holds no commits.
+func (h *historyPanel) selectedRange() commitRange {
+	s := commitRange{base: h.hist.Tip, head: h.hist.Tip, version: h.version}
+	s.name, _ = h.selectionID()
+	switch {
+	case h.version >= 0:
+		from, to := h.versionRange()
+		s.base, s.head = repo.ParseHash(from), repo.ParseHash(to)
+		s.name = fmt.Sprintf("version %d", h.version+1)
+	case len(h.sel) > 0:
+		s.base, s.head = h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent, h.hist.Commits[h.sel[0]].Hash
+		for _, i := range h.sel {
+			s.commits = append(s.commits, h.hist.Commits[i].Hash)
+		}
 	}
-	return h.mr.Versions[h.version].Base != h.mr.Versions[h.compare].Base
+	return s
+}
+
+// markPinned flags the commits of the selection that the current one is
+// compared with.
+func (h *historyPanel) markPinned() {
+	h.pinnedRows = make([]bool, len(h.hist.Commits))
+	switch p := h.pinned; {
+	case p == nil:
+	case p.version >= 0:
+		h.pinnedRows = h.between(p.base.String(), p.head.String())
+	default:
+		for _, c := range p.commits {
+			if i, ok := h.rowOf[c]; ok {
+				h.pinnedRows[i] = true
+			}
+		}
+	}
+}
+
+// compareWith starts a comparison: the current selection is the one
+// that every selection from now on is compared with. It stays selected,
+// so the comparison starts without a difference.
+func (a *App) compareWith() {
+	h := &a.history
+	pinned := h.selectedRange()
+	h.pinned = &pinned
+	h.markPinned()
+	a.startReview()
+}
+
+// endCompare ends the comparison and reviews the current selection.
+func (a *App) endCompare() {
+	a.history.pinned = nil
+	a.history.markPinned()
+	a.startReview()
+}
+
+// swapCompare exchanges the two sides of the comparison: the current
+// selection becomes the one to compare with, and that one is selected.
+func (a *App) swapCompare() {
+	h := &a.history
+	old, pinned := *h.pinned, h.selectedRange()
+	if old.version >= 0 {
+		h.setVersion(old.version)
+	} else {
+		var sel []int
+		for _, c := range old.commits {
+			if i, ok := h.rowOf[c]; ok {
+				sel = append(sel, i)
+			}
+		}
+		anchor := -1
+		if len(sel) > 0 {
+			anchor = sel[len(sel)-1]
+		}
+		h.setSelection(sel, anchor)
+	}
+	h.pinned = &pinned
+	h.markPinned()
+	a.startReview()
 }
 
 // extraRows returns the number of rows that the merge request has above
@@ -396,18 +478,18 @@ func (h *historyPanel) extraRows(mr *forge.Review) int {
 }
 
 // selectVersion selects the row of a version of the merge request, which
-// reviews all of its commits together. With extend, the version is
-// compared with the one selected before.
-func (a *App) selectVersion(v int, extend bool) {
-	h := &a.history
-	other := -1
-	if extend && h.version >= 0 && h.version != v {
-		other = h.version
-	}
+// reviews all of its commits together.
+func (a *App) selectVersion(v int) {
+	a.history.mr = a.mr
+	a.history.setVersion(v)
+	a.startReview()
+}
+
+// setVersion makes a version of the merge request the selection.
+func (h *historyPanel) setVersion(v int) {
 	h.setSelection(nil, -1)
-	h.version, h.compare = v, other
-	h.cursor = -(len(a.mr.Versions) - v) // the row of the version
-	h.mr = a.mr
+	h.version = v
+	h.cursor = -(len(h.mr.Versions) - v) // the row of the version
 	h.selected = h.between(h.versionRange())
 	// The commits scroll to the first one of the selection.
 	for i, selected := range h.selected {
@@ -416,7 +498,6 @@ func (a *App) selectVersion(v int, extend bool) {
 			break
 		}
 	}
-	a.startReview()
 }
 
 // open reports whether the branch that merge commit i brought in is shown.
@@ -500,7 +581,7 @@ func (h *historyPanel) setOpen(i int, open bool) {
 }
 
 func (h *historyPanel) setSelection(sel []int, anchor int) {
-	h.sel, h.anchor, h.version, h.compare = sel, anchor, -1, -1
+	h.sel, h.anchor, h.version = sel, anchor, -1
 	h.idText.ClearSelection()
 	h.selected = make([]bool, len(h.hist.Commits))
 	for _, i := range sel {
@@ -510,8 +591,8 @@ func (h *historyPanel) setSelection(sel []int, anchor int) {
 
 // selectionID names what the file panel shows: the hash of the one
 // selected commit, the range that a longer selection is diffed over, or
-// the hash of the history tip when nothing is selected. full is the same
-// with unabbreviated hashes, for the clipboard.
+// the hash of the history tip when nothing is selected. shown has the
+// start of each hash, and full all of it, for the clipboard.
 func (h *historyPanel) selectionID() (shown, full string) {
 	switch len(h.sel) {
 	case 0:
@@ -519,14 +600,25 @@ func (h *historyPanel) selectionID() (shown, full string) {
 			from, to := h.versionRange()
 			return from[:12] + ".." + to[:12], from + ".." + to
 		}
-		return h.hist.Tip.String(), h.hist.Tip.String()
+		return h.hist.Tip.String()[:12], h.hist.Tip.String()
 	case 1:
 		id := h.hist.Commits[h.sel[0]].Hash.String()
-		return id, id
+		return id[:12], id
 	}
 	from := h.hist.Commits[h.sel[len(h.sel)-1]].FirstParent.String()
 	to := h.hist.Commits[h.sel[0]].Hash.String()
 	return from[:12] + ".." + to[:12], from + ".." + to
+}
+
+// selectedID returns the text that is selected in the ID in the header.
+// The ID shows the start of each hash. With all of it selected, the
+// text is the ID with the whole of each hash.
+func (h *historyPanel) selectedID() string {
+	text := h.idText.SelectedText()
+	if shown, full := h.selectionID(); text == shown {
+		return full
+	}
+	return text
 }
 
 // selectCommits replaces the selection and reviews it.
@@ -584,7 +676,7 @@ func (a *App) historyKey(name key.Name, shift bool) {
 		}
 		at = min(max(at+delta, 0), extra+len(h.display)-1)
 		if at < extra {
-			a.selectVersion(len(a.mr.Versions)-1-at, shift)
+			a.selectVersion(len(a.mr.Versions) - 1 - at)
 		} else {
 			a.pickCommit(h.display[at-extra], shift, false)
 		}
@@ -642,6 +734,15 @@ func (a *App) layoutHistory(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(a.label(title, colDim).Layout),
 					layout.Rigid(func(gtx C) D {
+						// A comparison has two selections and so no one ID.
+						// Its buttons take the place of the ID.
+						if h.pinned != nil {
+							return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									a.headerButton(&h.swap, "Swap", false, a.swapCompare),
+									a.headerButton(&h.endCompare, "End compare", false, a.endCompare))
+							})
+						}
 						// The ID can be selected with the mouse and copied
 						// with ctrl-C, like any text.
 						l := a.code(id, colFg)
@@ -675,12 +776,17 @@ func (a *App) layoutHistory(gtx C) D {
 						// with the middle button. The selection is read
 						// after the layout, which applies this frame's
 						// clicks to it.
-						if due := h.idPrimary.update(h.idText.SelectedText(), gtx.Now); !due.IsZero() {
+						if due := h.idPrimary.update(h.selectedID(), gtx.Now); !due.IsZero() {
 							gtx.Execute(op.InvalidateCmd{At: due})
 						}
 						return d
 					}),
-					layout.Rigid(func(gtx C) D { return a.button(gtx, &h.copyID, copyLabel, false) }),
+					layout.Rigid(func(gtx C) D {
+						if h.pinned != nil {
+							return D{}
+						}
+						return a.button(gtx, &h.copyID, copyLabel, false)
+					}),
 					// The actions on the merge request stand with the other
 					// button, apart from the switches at the right.
 					layout.Rigid(func(gtx C) D {
@@ -714,9 +820,9 @@ func (a *App) layoutHistory(gtx C) D {
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
 					layout.Rigid(func(gtx C) D {
-						// Two versions can be compared with or without what
-						// a rebase between them brought in.
-						if h.compare < 0 {
+						// Two selections on different bases can be compared
+						// with or without what the newer base brought in.
+						if h.pinned == nil || h.pinned.base == h.selectedRange().base {
 							return D{}
 						}
 						return layout.Inset{Right: 16}.Layout(gtx, func(gtx C) D {
@@ -749,21 +855,26 @@ func (a *App) layoutHistory(gtx C) D {
 			defer func() { h.versionsDragged = h.versionsDragged || h.versionsSplit.Ratio != ratio }()
 			return h.versionsSplit.Layout(gtx,
 				func(gtx C) D {
+					defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+					event.Op(gtx.Ops, &h.versionList)
+					if pos, ok := secondaryPress(gtx, &h.versionList); ok {
+						if k := rowAt(&h.versionList, pos.Y, h.versionHeight); k >= 0 && k < extra {
+							a.focus = panelHistory
+							a.versionMenu(len(a.mr.Versions) - 1 - k)
+						}
+					}
 					return material.List(a.th, &h.versionList).Layout(gtx, extra, func(gtx C, k int) D {
 						v := len(a.mr.Versions) - 1 - k
-						for {
-							click, ok := h.versionClicks[v].Update(gtx)
-							if !ok {
-								break
-							}
-							extend := click.Modifiers.Contain(key.ModShift)
-							apply = func() { a.selectVersion(v, extend) }
+						if h.versionClicks[v].Clicked(gtx) {
+							apply = func() { a.selectVersion(v) }
 						}
 						if h.versionsArrow.Clicked(gtx) {
 							// The rows that are left get their own height again.
 							apply = func() { h.versionsHidden, h.versionsDragged = !h.versionsHidden, false }
 						}
-						return a.versionRow(gtx, v)
+						d := a.versionRow(gtx, v)
+						h.versionHeight = d.Size.Y
+						return d
 					})
 				},
 				commits,
@@ -860,6 +971,9 @@ func (a *App) commitRow(gtx C, k int) D {
 				case i == h.cursor && a.focus == panelHistory:
 					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
 				}
+				if h.pinnedRows[i] {
+					pinnedMark(gtx, size.Y)
+				}
 				defer clip.Rect{Max: image.Pt(gtx.Dp(graphWidth), size.Y)}.Push(gtx.Ops).Pop()
 				drawGraph(gtx, h.rows[k], size.Y)
 				return D{Size: size}
@@ -923,10 +1037,13 @@ func (a *App) versionRow(gtx C, v int) D {
 			func(gtx C) D {
 				size := gtx.Constraints.Min
 				switch {
-				case v == h.version || v == h.compare:
+				case v == h.version:
 					fillRect(gtx, image.Rectangle{Max: size}, colSelected)
 				case h.cursor == -(len(mr.Versions)-v) && a.focus == panelHistory:
 					fillRect(gtx, image.Rectangle{Max: size}, colCursor)
+				}
+				if h.pinned != nil && h.pinned.version == v {
+					pinnedMark(gtx, size.Y)
 				}
 				return D{Size: size}
 			},
@@ -974,6 +1091,13 @@ func (a *App) versionRow(gtx C, v int) D {
 			},
 		)
 	})
+}
+
+// pinnedMark draws the bar at the left of a row of the given height that
+// marks it as a part of the selection that the current one is compared
+// with.
+func pinnedMark(gtx C, height int) {
+	fillRect(gtx, image.Rect(0, 0, gtx.Dp(4), height), colForge)
 }
 
 // refChip draws a ref name on a rounded tinted background.

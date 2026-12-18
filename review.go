@@ -208,7 +208,7 @@ func fetchVersions(r *repo.Repo, mr *forge.Review) {
 
 // Scopes of a review, which decide the threads that belong to it.
 const (
-	scopeNone    = iota // several commits, or two versions compared
+	scopeNone    = iota // several commits, or two selections compared
 	scopeReview         // the whole merge request in its current version
 	scopeVersion        // the whole merge request in an earlier version
 	scopeCommit         // one commit
@@ -219,8 +219,8 @@ const (
 // review of commits.
 func (rev *review) title(mr *forge.Review) string {
 	switch {
-	case rev.compare != [2]int{}:
-		return fmt.Sprintf("%s version %d to version %d", mr.ID, rev.compare[0], rev.compare[1])
+	case rev.compared != "":
+		return "Comparing " + rev.compared
 	case rev.scope == scopeReview:
 		return "Merge request " + mr.ID
 	case rev.scope == scopeVersion:
@@ -268,7 +268,7 @@ func (a *App) setMR(mr *forge.Review) {
 		a.reload = false
 		a.revision = mr.Head
 		if current {
-			a.history.version, a.history.compare = len(mr.Versions)-1, -1
+			a.history.version = len(mr.Versions) - 1
 		}
 		a.reloadHistory()
 		return
@@ -292,20 +292,14 @@ func (a *App) refresh() {
 // as far as its commits are still there.
 func (a *App) reloadHistory() {
 	h := &a.history
-	version, compare := h.version, h.compare
+	version := h.version
 	if err := a.loadHistory(); err != nil {
 		a.err = err
 		return
 	}
 	a.reread = true
 	if a.mr != nil && version >= 0 {
-		if n := len(a.mr.Versions); version >= n || compare >= n {
-			version, compare = n-1, -1
-		}
-		if compare >= 0 {
-			h.version = compare
-		}
-		a.selectVersion(version, compare >= 0)
+		a.selectVersion(min(version, len(a.mr.Versions)-1))
 		return
 	}
 	a.startReview()
@@ -342,7 +336,7 @@ func (a *App) goToThread(t *forge.Thread) {
 	if row, ok := a.history.rowOf[repo.ParseHash(commit)]; commit != "" && ok {
 		a.pickCommit(row, false, false)
 	} else if version >= 0 {
-		a.selectVersion(version, false)
+		a.selectVersion(version)
 	} else {
 		a.jumpThread = nil
 	}
