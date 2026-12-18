@@ -291,17 +291,11 @@ func (a *App) refresh() {
 // reloadHistory reads the history again and reviews the same selection,
 // as far as its commits are still there.
 func (a *App) reloadHistory() {
-	h := &a.history
-	version := h.version
 	if err := a.loadHistory(); err != nil {
 		a.err = err
 		return
 	}
 	a.reread = true
-	if a.mr != nil && version >= 0 {
-		a.selectVersion(min(version, len(a.mr.Versions)-1))
-		return
-	}
 	a.startReview()
 }
 

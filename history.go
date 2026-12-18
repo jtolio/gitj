@@ -293,6 +293,11 @@ func (a *App) showHistory(hist *repo.History) {
 	if h.cursor < 0 {
 		cursor = -1 // the row of the merge request
 	}
+	// Before the first history is shown, nothing is selected.
+	version := -1
+	if old != nil {
+		version = h.version
+	}
 
 	h.hist = hist
 	h.nodes = make([]graph.Node, len(hist.Commits))
@@ -319,6 +324,12 @@ func (a *App) showHistory(hist *repo.History) {
 	h.arrows = make([]widget.Clickable, len(hist.Commits))
 	h.cursor = cursor
 	h.setSelection(sel, anchor)
+	if version >= 0 {
+		// A selected version stays selected, or the current version if
+		// the merge request has fewer versions now.
+		h.mr = a.mr
+		h.setVersion(min(version, len(a.mr.Versions)-1))
+	}
 	h.markPinned()
 	h.arrange()
 	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
@@ -487,8 +498,16 @@ func (h *historyPanel) extraRows(mr *forge.Review) int {
 // selectVersion selects the row of a version of the merge request, which
 // reviews all of its commits together.
 func (a *App) selectVersion(v int) {
-	a.history.mr = a.mr
-	a.history.setVersion(v)
+	h := &a.history
+	h.mr = a.mr
+	h.setVersion(v)
+	// The commits scroll to the first one of the selection.
+	for i, selected := range h.selected {
+		if selected && h.pos[i] >= 0 {
+			h.list.ScrollTo(max(h.pos[i]-1, 0))
+			break
+		}
+	}
 	a.startReview()
 }
 
@@ -498,13 +517,6 @@ func (h *historyPanel) setVersion(v int) {
 	h.version = v
 	h.cursor = -(len(h.mr.Versions) - v) // the row of the version
 	h.selected = h.between(h.versionRange())
-	// The commits scroll to the first one of the selection.
-	for i, selected := range h.selected {
-		if selected && h.pos[i] >= 0 {
-			h.list.ScrollTo(max(h.pos[i]-1, 0))
-			break
-		}
-	}
 }
 
 // open reports whether the branch that merge commit i brought in is shown.
