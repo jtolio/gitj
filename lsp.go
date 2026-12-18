@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,17 +234,44 @@ func (p precise) results(locs []lsp.Location) []nav.Result {
 // Until it has read the project, it is not.
 func (p precise) can(question string) bool { return servers.can(p.command, p.dir, question) }
 
-// warm starts the language server for the open file, if there is one
-// and it does not run yet, so that it has read the project by the time
-// it is asked. The history header says so meanwhile.
-func (a *App) warm() {
+// openServer returns the language server for the open file, if there
+// is one, and whether it is ready.
+func (a *App) openServer() (p precise, ready, ok bool) {
 	f := &a.file
 	path := f.path
 	if f.changed {
 		path = f.newPath
 	}
-	p, ok := a.precise(symbol{path: path})
-	if !ok || f.info || p.can(lsp.Hovers) || p.can(lsp.Definitions) {
+	if p, ok = a.precise(symbol{path: path}); !ok || f.info {
+		return p, false, false
+	}
+	return p, p.can(lsp.Hovers) || p.can(lsp.Definitions), true
+}
+
+// serverLabel returns the mark for the header of the file panel that
+// says whether a language server answers for the open file: one while
+// the server reads the project, another once it is ready, and none
+// without a server.
+func (a *App) serverLabel() (label string, col color.NRGBA) {
+	p, ready, ok := a.openServer()
+	servers.mu.Lock()
+	warming := servers.warming[serverKey(p.command, p.dir)]
+	servers.mu.Unlock()
+	switch {
+	case ok && ready:
+		return "LSP ✓", colAdded
+	case ok && warming:
+		return "LSP ⏳", colForge
+	}
+	return "", col
+}
+
+// warm starts the language server for the open file, if there is one
+// and it does not run yet, so that it has read the project by the time
+// it is asked.
+func (a *App) warm() {
+	p, ready, ok := a.openServer()
+	if !ok || ready {
 		return
 	}
 	key := serverKey(p.command, p.dir)
@@ -254,8 +282,6 @@ func (a *App) warm() {
 	if warming {
 		return
 	}
-	status := "starting " + p.name() + "…"
-	a.status = status
 	go func() {
 		srv, err := servers.server(p.command, p.dir)
 		if err == nil {
@@ -270,9 +296,6 @@ func (a *App) warm() {
 		}
 		servers.mu.Unlock()
 		a.apply <- func() {
-			if a.status == status {
-				a.status = ""
-			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "gitj: %s: %v\n", p.name(), err)
 				a.warm()

@@ -262,9 +262,10 @@ gitj runs a server when all of these hold:
 - The name is on the new side of the diff.
 
 The server starts when a file of its language opens, and stops when gitj
-exits. "starting gopls…" shows beside the history header until the server
-has read the project. Until then the menu has no entries for it, and the box
-under the pointer shows the definitions by name. An entry is there only for
+exits. The header of the file panel shows "LSP ⏳" in orange, beside the
+counts of added and removed lines, until the server has read the project,
+and "LSP ✓" in green from then on. Until then the menu has no entries for the
+server, and the box under the pointer shows the definitions by name. An entry is there only for
 what the server says it can answer.
 
 | Language | Server |

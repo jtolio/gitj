@@ -763,6 +763,13 @@ func (a *App) layoutFilePanel(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 				layout.Flexed(1, a.code(f.title, colFg).Layout),
 				layout.Rigid(func(gtx C) D {
+					label, col := a.serverLabel()
+					if label == "" {
+						return D{}
+					}
+					return layout.Inset{Right: 12}.Layout(gtx, a.label(label, col).Layout)
+				}),
+				layout.Rigid(func(gtx C) D {
 					if f.added+f.removed == 0 {
 						return D{}
 					}
