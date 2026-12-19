@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -887,6 +888,7 @@ func (a *App) layoutHistory(gtx C) D {
 							a.versionMenu(len(a.mr.Versions) - 1 - k)
 						}
 					}
+					defer slowWheel(gtx, &h.versionList, h.versionHeight)()
 					return material.List(a.th, &h.versionList).Layout(gtx, extra, func(gtx C, k int) D {
 						v := len(a.mr.Versions) - 1 - k
 						if h.versionClicks[v].Clicked(gtx) {
@@ -934,6 +936,7 @@ func (a *App) layoutCommits(gtx C, apply *func()) D {
 					a.commitMenu(h.display[k])
 				}
 			}
+			defer slowWheel(gtx, &h.list, h.rowHeight)()
 			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
 				if k == len(h.display) {
 					inset := layout.Inset{Left: laneSpacing + 18, Top: 4, Bottom: 4}
@@ -961,6 +964,38 @@ func (a *App) layoutCommits(gtx C, apply *func()) D {
 				return d
 			})
 		}
+	}
+}
+
+// wheelRows is the most rows that one event of the scroll wheel moves a
+// list of the history.
+const wheelRows = 3
+
+// slowWheel scrolls a list of rows of the given height for the scroll
+// wheel, in place of the list itself, and returns a function to call once
+// the list is laid out. One notch of a wheel arrives as a distance of
+// several rows, which is most of a list that shows few of them, so an
+// event moves the list by wheelRows at most. A touchpad sends shorter
+// distances, which pass unchanged.
+func slowWheel(gtx C, l *widget.List, rowHeight int) func() {
+	tag := &l.Position
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Scroll,
+			ScrollY: pointer.ScrollRange{Min: math.MinInt32, Max: math.MaxInt32}})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(pointer.Event); ok && rowHeight > 0 {
+			l.ScrollBy(min(max(e.Scroll.Y/float32(rowHeight), -wheelRows), wheelRows))
+		}
+	}
+	// The area is above the rows, so that it is asked first how far it
+	// scrolls. Everything else passes through it to the rows.
+	size := gtx.Constraints.Max
+	return func() {
+		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+		defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+		event.Op(gtx.Ops, tag)
 	}
 }
 
