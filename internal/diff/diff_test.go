@@ -68,7 +68,7 @@ func TestEditedLinesPairBySimilarity(t *testing.T) {
 		Old: lines("start\ncount := 1\nprocess(a, b, c)\nend\n"),
 		New: lines("start\nreset()\nprocess(a, b, c, d)\nend\n"),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   start
 - count := 1
@@ -102,7 +102,7 @@ func (p Policy) Next(attempt int) time.Duration {
     return p.jitter(d)
 }`),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   func (p Policy) Next(attempt int) time.Duration {
 -     if attempt > p.MaxAttempts {
@@ -159,7 +159,7 @@ func b() {}
 	}
 `),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   package p
 
@@ -235,7 +235,7 @@ func TestKeywordsCountLess(t *testing.T) {
 		Old: lines("a\nreturn sum\nb\nMaxAttempts int\nc\n"),
 		New: lines("a\nreturn d\nb\nMaxAttempts uint\nc\n"),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   a
 - return sum
@@ -254,7 +254,7 @@ func TestAddedBlockBoundaries(t *testing.T) {
 		Old: lines("func a() {\n}\n\nfor a {\n    one()\n}\nend\n"),
 		New: lines("func a() {\n}\n\nfor a {\n    zero()\n}\nfor a {\n    one()\n}\nend\n"),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   func a() {
   }
@@ -273,7 +273,7 @@ func TestMoveAcrossFiles(t *testing.T) {
 	helper := "func helper(values []int) int {\n\treturn len(values) * 2\n}\n"
 	a := &File{Old: Lines("package a\n\n" + helper + "\nvar x = 1\n"), New: Lines("package a\n\nvar x = 1\n")}
 	b := &File{Old: Lines("package b\n"), New: Lines("package b\n\n" + helper)}
-	Files([]*File{a, b})
+	diffFiles([]*File{a, b})
 	check(t, a, `
   package a
 
@@ -328,7 +328,7 @@ void run() {
 bottom
 `),
 	}
-	Files([]*File{a, b})
+	diffFiles([]*File{a, b})
 	// The edited line and the brace beside it belong to the move. The
 	// added line does not.
 	check(t, a, `
@@ -359,7 +359,7 @@ bottom
 
 func TestSmallBlocksAreNotMoves(t *testing.T) {
 	f := &File{Old: lines("a {\n}\nmiddle\n"), New: lines("middle\na {\n}\n")}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	for _, r := range f.Rows {
 		if r.MovedTo != nil || r.MovedFrom != nil {
 			t.Fatalf("unexpected move in:\n%s", render(f))
@@ -371,7 +371,7 @@ func TestAddedAndDeletedFiles(t *testing.T) {
 	added := &File{New: lines("one\ntwo\n")}
 	deleted := &File{Old: lines("three\n")}
 	empty := &File{}
-	Files([]*File{added, deleted, empty})
+	diffFiles([]*File{added, deleted, empty})
 	check(t, added, "+ one\n+ two\n")
 	check(t, deleted, "- three\n")
 	check(t, empty, "")
@@ -396,7 +396,7 @@ func TestManyUniqueLines(t *testing.T) {
 	}
 	new[60000] = "edited line"
 	f := &File{Old: old, New: new}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	if f.Added != 1 || f.Removed != 1 || len(f.Rows) != 70000 {
 		t.Errorf("Added = %d, Removed = %d, rows = %d", f.Added, f.Removed, len(f.Rows))
 	}
@@ -470,7 +470,7 @@ func run() {
 }
 `),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   func run() {
 -     {
@@ -509,7 +509,7 @@ func sync() {
     done()
 }`),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   func sync() {
 -     state := load()
@@ -531,7 +531,7 @@ func TestBraceBesideEditedLineIsUnchanged(t *testing.T) {
 		Old: lines("start\nif ready(a) {\n    run(a)\n}\nfinish(a)\nend\n"),
 		New: lines("start\nif ready(a, b) {\n    run(a, b)\n}\nfinish(a, b)\nend\n"),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   start
 ~ if ready(a) { => if ready(a[, b]) {
@@ -547,7 +547,7 @@ func TestInsertedLinesFollowEditedLine(t *testing.T) {
 		Old: lines("start\ntotal := sum(a)\ndrain(queue)\nflush()\nend\n"),
 		New: lines("start\ntotal := sum(a, b)\nnotify(user)\nend\n"),
 	}
-	Files([]*File{f})
+	diffFiles([]*File{f})
 	check(t, f, `
   start
 ~ total := sum(a) => total := sum(a[, b])
@@ -568,7 +568,7 @@ func TestLongMoveBeatsShortOne(t *testing.T) {
 		New: Lines("Prefetcher::Prefetcher()\n    : ready(false),\n      done(true) {}\n")}
 	b := &File{Old: Lines("namespace b {\n" + block + "}  // namespace b\n"), New: Lines("namespace b {\n}  // namespace b\n")}
 	c := &File{New: Lines("namespace c {\n" + block + "}  // namespace c\n")}
-	Files([]*File{a, b, c})
+	diffFiles([]*File{a, b, c})
 	check(t, b, `
   namespace b {
 < Consumer::Consumer(Params params) @2:1

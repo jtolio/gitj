@@ -485,6 +485,20 @@ go test ./...
 The tests of `internal/repo` and of `rebase.go` create repositories with the
 `git` command.
 
+The tests of `internal/diff` include generated ones. Some check that the rows
+are well formed for random input: every line is in one row, the two ends of a
+move name each other, and so on. Others make an edit whose right answer is
+known, such as a function that moved with one line edited, and count the cases
+that are shown otherwise. Each of those has a baseline in `engine_test.go` and
+fails when it finds more. The inputs are small and repetitive, so the counts
+guard against regressions and do not say how often real diffs are wrong.
+
+```
+go test ./internal/diff -run TestTruth -truth.report -v   # show the wrong cases
+go test ./internal/diff -run TestTruth -truth.seed 17     # one seed
+go test ./internal/diff -fuzz FuzzEdits -fuzztime 1m      # look for new ones
+```
+
 The tests of `internal/lsp` ask each language server about a small project,
 and skip a server that is not installed. Those of `typescript-language-server`
 need a directory with TypeScript 5 or 6 in it:
