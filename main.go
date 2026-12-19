@@ -591,6 +591,8 @@ func (a *App) key(name key.Name, shift bool) {
 		switch {
 		case a.nav.open:
 			a.resetResults()
+		case a.file.beside != nil:
+			a.closeBeside()
 		case a.history.pinned != nil:
 			a.endCompare()
 		default:
@@ -661,13 +663,16 @@ Mouse:
   shift-click a commit    select the commits between it and the last clicked one
   click the hash          select all of it, or drag to select a part, then ctrl-C copies
   click "Copy"            copy the full hash (a range copies as from..to)
-  click a move arrow      jump to the other end of the moved block (hover shows where)
+  click a move arrow      side by side, show the file at the other end of the move over the
+                          other side, with the line beside its other end. Escape closes it.
+                          In the combined view, go to the other end (hover shows where)
   click a fold            show the hidden unchanged lines
   click a merge's arrow   show or hide the commits of the branch it merged
   drag over code          select it, then ctrl-C copies it (shift-click extends)
   middle-click elsewhere  paste what was last selected in gitj (needs wl-copy, xclip or xsel)
   right-click             menu to copy the selection, a path, or a commit's hash or subject,
                           and in a merge request to comment on a line or on the selected lines
+  right-click a move      also show the other end beside the line, or go to it
   right-click a commit    "Compare with…" also keeps the selection to compare the next one with.
                           "Swap" exchanges the two, and "End compare" reviews one again
   right-click a name      also find the lines with that word, or the definitions with that name,

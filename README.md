@@ -199,11 +199,23 @@ A changed file is shown as a diff, side by side or combined.
 - Lines that moved, within the file or to another changed file, have a magenta
   background where they left and a cyan one where they arrived, and an arrow
   beside the line number. The arrow points to the other
-  end of the move. Hover it to see where that is, and click it to go there.
+  end of the move. Hover it to see where that is. Click it to see the other end
+  beside the line, or in the combined view to go there. "Go to …" in the menu
+  of the line goes there in either view.
 - A line that was edited while it moved is a moved line with the changed words
   marked. It counts as one when it was removed beside the old place of a moved
   block and added beside the new place, and at least half of its words are the
   same. Indentation is ignored.
+- Side by side, click the arrow of a moved line, or right-click the line and
+  choose "Show … beside this line", to see the other end of the move. For a line that moved here, the old version
+  of the file that it moved from covers the old side. For a line that moved
+  away, the new version of the file that it moved to covers the new side. That
+  is the whole file in its own order, with its lines marked as in its own diff.
+  It scrolls with the open file, placed so that the line you chose is beside
+  its other end. The rest of its moved block is then beside its other end too,
+  and the lines further away are as long as both sides have the same number of
+  lines. Click the arrow of another moved line to align the sides at that line.
+  "Close …" in the header, or Escape, shows both sides of the open file again.
 - Unchanged lines away from a change are folded, and so is the middle of a
   block that moved without an edit. Click a fold to open it, or use "All lines
   | Changes" to open them all.

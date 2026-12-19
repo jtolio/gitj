@@ -5,6 +5,7 @@ import (
 	"image"
 	"io"
 	"math"
+	"path"
 	"strings"
 
 	"gioui.org/f32"
@@ -137,6 +138,30 @@ func (a *App) fileMenu(pos f32.Point) {
 			a.menu.items = append([]menuItem{{title, func(C) { a.commentOn(target, title) }}}, a.menu.items...)
 			a.menu.clicks = make([]widget.Clickable, len(a.menu.items))
 		}()
+	}
+	// A moved line leads to its other end: side by side the file there
+	// can be shown beside the line, and in any view it can be opened. The
+	// line is the one on the side under the pointer, or else the one on
+	// the other side of the row.
+	if v := f.vrowAt(at.vi); v.fold == 0 && v.text == nil {
+		for _, s := range [2]int{max(side, 0), 1 - max(side, 0)} {
+			row := v.row(s)
+			mv := f.movedLine(row, s)
+			if mv == nil {
+				continue
+			}
+			c := a.rev.changes[mv.File]
+			name := path.Base([2]string{c.Path, c.OldPath}[s])
+			items := []menuItem{{fmt.Sprintf("Go to %s line %d", name, mv.Line+1), func(C) { a.jump(*f.chips[s][row], s) }}}
+			if f.split {
+				items = append([]menuItem{{"Show " + name + " beside this line", func(C) { a.showBeside(row, 1-s) }}}, items...)
+			}
+			defer func() {
+				a.menu.items = append(items, a.menu.items...)
+				a.menu.clicks = make([]widget.Clickable, len(a.menu.items))
+			}()
+			break
+		}
 	}
 	a.openMenu(
 		copy,

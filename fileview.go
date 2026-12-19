@@ -103,6 +103,10 @@ type filePanel struct {
 	pad        int // space left of the line numbers in pixels
 	nav        int // list row that the last jump to a change went to
 
+	// beside is the file that the user opened over one of the sides, or
+	// nil.
+	beside *besideFile
+
 	// The lines from targetLo up to targetHi on one side are marked as the
 	// destination of the last jump, to the other end of a move or to a
 	// result of a search.
@@ -163,13 +167,7 @@ func (a *App) openFile(name string) {
 			f.pending, f.notice = true, "computing diff…"
 			return
 		}
-		d := a.rev.diffs[i]
-		f.notice = d.notice
-		f.old, f.new, f.rows, f.added, f.removed = d.Old, d.New, d.Rows, d.Added, d.Removed
-		f.oldHL, f.newHL = highlight(c.OldPath, f.old), highlight(c.Path, f.new)
-		f.chips = moveChips(a.rev, i, f.rows)
-		f.moves = len(f.chips[sideOld])+len(f.chips[sideNew]) > 0
-		f.changed, f.oldPath, f.newPath = true, c.OldPath, c.Path
+		f.setDiff(a.rev, i)
 		f.threads = a.fileThreads(i)
 	} else {
 		content, err := a.repo.Content(a.rev.files[name])
@@ -196,9 +194,27 @@ func (a *App) openFile(name string) {
 			f.rows[i] = diff.Row{Old: i, New: i}
 		}
 	}
-	f.digits = max(len(strconv.Itoa(max(len(f.old), len(f.new)))), 3)
+	f.digits = f.ownDigits()
 	f.rebuild()
 	a.warm()
+}
+
+// setDiff fills the panel with the diff of changed file number i of a
+// review whose diffs are computed.
+func (f *filePanel) setDiff(rev *review, i int) {
+	c, d := rev.changes[i], rev.diffs[i]
+	f.notice = d.notice
+	f.old, f.new, f.rows, f.added, f.removed = d.Old, d.New, d.Rows, d.Added, d.Removed
+	f.oldHL, f.newHL = highlight(c.OldPath, f.old), highlight(c.Path, f.new)
+	f.chips = moveChips(rev, i, f.rows)
+	f.moves = len(f.chips[sideOld])+len(f.chips[sideNew]) > 0
+	f.changed, f.oldPath, f.newPath = true, c.OldPath, c.Path
+}
+
+// ownDigits returns the width in characters that the line numbers of the
+// file need.
+func (f *filePanel) ownDigits() int {
+	return max(len(strconv.Itoa(max(len(f.old), len(f.new)))), 3)
 }
 
 // moveChips describes the moved blocks in the rows of change number
@@ -334,7 +350,9 @@ func (f *filePanel) rebuild() {
 		folds := map[int]int{}
 		for k := i; k < j; k++ {
 			end := movedRun(k)
-			if lo, hi := k+foldContext, end-foldContext; f.fold && hi-lo >= minFold && !f.expanded[lo] && !pinned(lo, hi) {
+			// With a file beside, a moved block is shown whole, so that
+			// each of its lines is beside its other end.
+			if lo, hi := k+foldContext, end-foldContext; f.fold && f.beside == nil && hi-lo >= minFold && !f.expanded[lo] && !pinned(lo, hi) {
 				folds[lo] = hi - lo
 			}
 			k = max(end-1, k)
@@ -437,6 +455,20 @@ func (f *filePanel) rebuild() {
 		}
 		f.minimap = append(f.minimap, mapRun{vi, vi + 1, old, new})
 	}
+}
+
+// row returns the diff row that the list row shows on a side, or -1.
+func (v vrow) row(side int) int {
+	return [2]int{v.old, v.new}[side]
+}
+
+// vrowAt returns list row number vi, or a row of nothing when there is
+// none.
+func (f *filePanel) vrowAt(vi int) vrow {
+	if vi < 0 || vi >= len(f.vrows) {
+		return vrow{old: -1, new: -1}
+	}
+	return f.vrows[vi]
 }
 
 // find returns the list row that shows diff row r on the given side.
@@ -689,13 +721,36 @@ func (a *App) jump(c moveChip, fromSide int) {
 		a.tree.reveal(name)
 	}
 	side := 1 - fromSide
+	f.mark(side, c)
+	f.scrollTo(f.lineRow(side, c.move.Line) - foldContext)
+}
+
+// mark marks the lines on a side that are the other end of a moved block.
+func (f *filePanel) mark(side int, c moveChip) {
 	f.targetNew, f.targetLo, f.targetHi = side == sideNew, c.move.Line, c.move.Line+c.n
+}
+
+// lineRow returns the list row that shows a line of a side, or 0 if none
+// does.
+func (f *filePanel) lineRow(side, line int) int {
 	for i, r := range f.rows {
-		if side == sideNew && r.New == c.move.Line || side == sideOld && r.Old == c.move.Line {
-			f.scrollTo(f.find(i, side) - foldContext)
-			break
+		if [2]int{r.Old, r.New}[side] == line {
+			return f.find(i, side)
 		}
 	}
+	return 0
+}
+
+// movedLine returns the other end of the moved line that diff row number
+// row has on a side, or nil.
+func (f *filePanel) movedLine(row, side int) *diff.Move {
+	switch {
+	case row < 0:
+		return nil
+	case side == sideOld:
+		return f.rows[row].MovedTo
+	}
+	return f.rows[row].MovedFrom
 }
 
 // Keys of filePanel.clicks: the list row times clickKinds plus one of
@@ -741,10 +796,17 @@ func (a *App) layoutFile(gtx C) D {
 			f.expanded[v.old] = true
 			f.rebuild()
 			f.scrollTo(f.find(row, side))
-		case clickChipOld:
-			a.jump(*f.chips[sideOld][v.old], sideOld)
-		case clickChipNew:
-			a.jump(*f.chips[sideNew][v.new], sideNew)
+		case clickChipOld, clickChipNew:
+			side := kind - clickChipOld
+			row := v.row(side)
+			if f.split {
+				// Side by side, the arrow shows the other end beside the
+				// line. With a file beside already, that aligns it at
+				// this line, or shows another file.
+				a.showBeside(row, 1-side)
+				break
+			}
+			a.jump(*f.chips[side][row], side)
 		}
 		gtx.Execute(op.InvalidateCmd{})
 	}
@@ -761,6 +823,19 @@ func (a *App) layoutFilePanel(gtx C) D {
 	return panel(gtx, a.focus == panelFile,
 		func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					b := f.beside
+					if b == nil || !f.split {
+						return D{}
+					}
+					if b.close.Clicked(gtx) {
+						a.closeBeside()
+						return D{}
+					}
+					return layout.Inset{Right: 12}.Layout(gtx, func(gtx C) D {
+						return a.button(gtx, &b.close, "Close "+path.Base([2]string{b.oldPath, b.newPath}[b.side]), false)
+					})
+				}),
 				layout.Flexed(1, a.code(f.title, colFg).Layout),
 				layout.Rigid(func(gtx C) D {
 					label, col := a.serverLabel()
@@ -837,11 +912,16 @@ func (a *App) layoutFileBody(gtx C) D {
 						break
 					}
 					if e, ok := ev.(pointer.Event); ok {
-						a.hoverEvent(gtx, e)
-						switch e.Kind {
-						case pointer.Scroll:
+						// The file beside takes no presses, and it hides
+						// the lines that would take them.
+						hidden := f.covered(e.Position.X)
+						if !hidden {
+							a.hoverEvent(gtx, e)
+						}
+						switch {
+						case e.Kind == pointer.Scroll:
 							f.scrollX += int(e.Scroll.X)
-						case pointer.Move, pointer.Leave:
+						case e.Kind == pointer.Move, e.Kind == pointer.Leave, e.Kind == pointer.Press && hidden:
 						default:
 							a.selectionEvent(gtx, e)
 						}
@@ -851,6 +931,7 @@ func (a *App) layoutFileBody(gtx C) D {
 				// A narrower panel or shorter lines leave less to scroll over.
 				f.scrollX = min(max(f.scrollX, 0), f.maxScrollX())
 				d := material.List(a.th, &f.list).Layout(gtx, len(f.vrows), a.fileRow)
+				a.layoutBeside(gtx, size)
 				a.layoutHover(gtx, size)
 				return d
 			}
@@ -905,25 +986,25 @@ func (a *App) fileRow(gtx C, vi int) D {
 			return layout.Center.Layout(gtx, a.label(text, colDim).Layout)
 		})
 	case f.plain:
-		a.drawLine(gtx, vi, size.X, a.lineSpec(v.new, sideNew, 1))
+		a.drawLine(gtx, f, vi, size.X, f.lineSpec(v.new, sideNew, 1))
 	case f.split:
 		half := size.X / 2
-		a.drawLine(gtx, vi, half, a.lineSpec(v.old, sideOld, 1))
+		a.drawLine(gtx, f, vi, half, f.lineSpec(v.old, sideOld, 1))
 		fillRect(gtx, image.Rect(half, 0, half+1, size.Y), colHandle)
 		defer op.Offset(image.Pt(half+1, 0)).Push(gtx.Ops).Pop()
-		a.drawLine(gtx, vi, size.X-half-1, a.lineSpec(v.new, sideNew, 1))
+		a.drawLine(gtx, f, vi, size.X-half-1, f.lineSpec(v.new, sideNew, 1))
 	case v.old >= 0 && v.new >= 0:
-		s := a.lineSpec(v.new, sideNew, 2)
+		s := f.lineSpec(v.new, sideNew, 2)
 		s.nums = [2]int{f.rows[v.old].Old + 1, s.nums[0]}
-		a.drawLine(gtx, vi, size.X, s)
+		a.drawLine(gtx, f, vi, size.X, s)
 	case v.old >= 0:
-		s := a.lineSpec(v.old, sideOld, 2)
+		s := f.lineSpec(v.old, sideOld, 2)
 		s.sign = "-"
-		a.drawLine(gtx, vi, size.X, s)
+		a.drawLine(gtx, f, vi, size.X, s)
 	default:
-		s := a.lineSpec(v.new, sideNew, 2)
+		s := f.lineSpec(v.new, sideNew, 2)
 		s.nums, s.sign = [2]int{0, s.nums[0]}, "+"
-		a.drawLine(gtx, vi, size.X, s)
+		a.drawLine(gtx, f, vi, size.X, s)
 	}
 	return D{Size: size}
 }
@@ -944,8 +1025,7 @@ type lineSpec struct {
 	target bool
 }
 
-func (a *App) lineSpec(row, side, cols int) lineSpec {
-	f := &a.file
+func (f *filePanel) lineSpec(row, side, cols int) lineSpec {
 	s := lineSpec{cols: cols, side: side}
 	if row < 0 {
 		s.absent, s.bg = true, colRowAbsent
@@ -984,10 +1064,9 @@ func (a *App) lineSpec(row, side, cols int) lineSpec {
 	return s
 }
 
-// drawLine draws line numbers and one line of code in a row of the given
-// width, starting at the current offset.
-func (a *App) drawLine(gtx C, vi, width int, s lineSpec) {
-	f := &a.file
+// drawLine draws line numbers and one line of code of f in a row of the
+// given width, starting at the current offset.
+func (a *App) drawLine(gtx C, f *filePanel, vi, width int, s lineSpec) {
 	adv, h := a.cell.advance, a.cell.height
 	defer clip.Rect{Max: image.Pt(width, h)}.Push(gtx.Ops).Pop()
 	if s.bg.A != 0 {

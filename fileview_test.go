@@ -114,3 +114,31 @@ func TestMaxScrollX(t *testing.T) {
 		}
 	}
 }
+
+func TestBesideAlignsAtMovedLine(t *testing.T) {
+	// The open file has three added lines and then a line that moved from
+	// line 5 of the other file, which kept its lines above that one.
+	lines := make([]string, 8)
+	f := &filePanel{old: lines, new: lines, split: true, expanded: map[int]bool{}}
+	for i := range 3 {
+		f.rows = append(f.rows, diff.Row{Kind: diff.Insert, Old: -1, New: i})
+	}
+	f.rows = append(f.rows, diff.Row{Kind: diff.Insert, Old: -1, New: 3, MovedFrom: &diff.Move{File: 1, Line: 5}})
+	f.rebuild()
+	b := &besideFile{side: sideOld, line: 5, openLine: 3}
+	b.filePanel = filePanel{old: lines, new: lines, split: true}
+	for i := range 5 {
+		b.rows = append(b.rows, diff.Row{Old: i, New: i})
+	}
+	// An added line of the other file has no row.
+	b.rows = append(b.rows, diff.Row{Kind: diff.Insert, Old: -1, New: 5},
+		diff.Row{Kind: diff.Delete, Old: 5, New: -1, MovedTo: &diff.Move{File: 0, Line: 3}})
+	b.build(f)
+	if len(b.vrows) != 6 {
+		t.Fatalf("%d rows beside, want 6", len(b.vrows))
+	}
+	// Row 3 of the open file shows the moved line, and row 5 beside.
+	if got := b.lineRow(sideOld, b.line) - f.lineRow(sideNew, b.openLine); got != 2 {
+		t.Errorf("shift %d, want 2", got)
+	}
+}
