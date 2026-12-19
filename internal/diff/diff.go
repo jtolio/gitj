@@ -331,38 +331,68 @@ func findMoves(files []*File, matches []match) (movedTo, movedFrom [][]*Move) {
 		}
 		return n
 	}
+	// block returns the longest unclaimed block that starts at old line i
+	// of file f and reappears somewhere, and whether it is a move.
+	block := func(f, i int) (best loc, n int, ok bool) {
+		cands := index[oldKey[f][i]]
+		if matches[f].oldTo[i] >= 0 || len(cands) == 0 || len(cands) > maxMoveCandidates {
+			return best, 0, false
+		}
+		for _, c := range cands {
+			if e := extent(f, i, c); e > n {
+				best, n = c, e
+			}
+		}
+		total := 0
+		for _, key := range oldKey[f][i : i+n] {
+			total += weight(key)
+		}
+		return best, n, total >= minMoveWeight
+	}
+	// claim marks the block at old line i of file f as moved, if it is a
+	// move, and returns its number of lines.
+	claim := func(f, i int) int {
+		best, n, ok := block(f, i)
+		if !ok {
+			return 0
+		}
+		for k := range n {
+			o, w := i+k, best.line+k
+			if p := matches[f].oldTo[o]; p >= 0 {
+				matches[f].oldTo[o], matches[f].newFrom[p] = -1, -1
+			}
+			if p := matches[best.file].newFrom[w]; p >= 0 {
+				matches[best.file].newFrom[w], matches[best.file].oldTo[p] = -1, -1
+			}
+			movedTo[f][o] = &Move{best.file, w}
+			movedFrom[best.file][w] = &Move{f, o}
+		}
+		return n
+	}
+	// The longest blocks are claimed first. A short block, such as one
+	// line that another file deleted, could otherwise claim the new place
+	// of a line inside a long block, and split that block around the line.
+	type start struct{ file, line, n int }
+	var starts []start
 	for f := range files {
 		for i := 0; i < len(oldKey[f]); i++ {
-			cands := index[oldKey[f][i]]
-			if matches[f].oldTo[i] >= 0 || len(cands) == 0 || len(cands) > maxMoveCandidates {
-				continue
+			if _, n, ok := block(f, i); ok {
+				starts = append(starts, start{f, i, n})
+				i += n - 1
 			}
-			var best loc
-			bestLen := 0
-			for _, c := range cands {
-				if n := extent(f, i, c); n > bestLen {
-					best, bestLen = c, n
-				}
+		}
+	}
+	slices.SortStableFunc(starts, func(a, b start) int { return b.n - a.n })
+	for _, s := range starts {
+		claim(s.file, s.line)
+	}
+	// A block that lost a part of its new place to a longer one may still
+	// have lines to claim.
+	for f := range files {
+		for i := 0; i < len(oldKey[f]); i++ {
+			if movedTo[f][i] == nil {
+				i += max(claim(f, i), 1) - 1
 			}
-			total := 0
-			for _, key := range oldKey[f][i : i+bestLen] {
-				total += weight(key)
-			}
-			if total < minMoveWeight {
-				continue
-			}
-			for k := range bestLen {
-				o, w := i+k, best.line+k
-				if p := matches[f].oldTo[o]; p >= 0 {
-					matches[f].oldTo[o], matches[f].newFrom[p] = -1, -1
-				}
-				if p := matches[best.file].newFrom[w]; p >= 0 {
-					matches[best.file].newFrom[w], matches[best.file].oldTo[p] = -1, -1
-				}
-				movedTo[f][o] = &Move{best.file, w}
-				movedFrom[best.file][w] = &Move{f, o}
-			}
-			i += bestLen - 1
 		}
 	}
 	return movedTo, movedFrom

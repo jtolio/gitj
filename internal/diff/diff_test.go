@@ -557,3 +557,29 @@ func TestInsertedLinesFollowEditedLine(t *testing.T) {
   end
 `)
 }
+
+// A line that one file deleted equals a line inside a block that moved
+// from another file. The block is the longer match, so it has the line.
+func TestLongMoveBeatsShortOne(t *testing.T) {
+	field := "srsMetricsObjectParams(srsMetricsObjectParams),"
+	block := "Consumer::Consumer(Params params)\n    : objectId(params.objectId),\n      " + field +
+		"\n      callback(params.takeCallback()) {}\n"
+	a := &File{Old: Lines("Prefetcher::Prefetcher()\n    : ready(false),\n      " + field + "\n      done(true) {}\n"),
+		New: Lines("Prefetcher::Prefetcher()\n    : ready(false),\n      done(true) {}\n")}
+	b := &File{Old: Lines("namespace b {\n" + block + "}  // namespace b\n"), New: Lines("namespace b {\n}  // namespace b\n")}
+	c := &File{New: Lines("namespace c {\n" + block + "}  // namespace c\n")}
+	Files([]*File{a, b, c})
+	check(t, b, `
+  namespace b {
+< Consumer::Consumer(Params params) @2:1
+<     : objectId(params.objectId), @2:2
+<       srsMetricsObjectParams(srsMetricsObjectParams), @2:3
+<       callback(params.takeCallback()) {} @2:4
+  }  // namespace b
+`)
+	for _, r := range a.Rows {
+		if r.MovedTo != nil {
+			t.Errorf("line %d of a is shown as moved", r.Old+1)
+		}
+	}
+}
