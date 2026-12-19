@@ -248,8 +248,9 @@ const maxJoinGap = 3
 // that separate two changes and hold no letters or digits, such as a lone
 // brace or a blank line. Such lines say little about which change a line
 // belongs to, and keeping them would stop a line above them from being
-// paired with its edited version below them. Lines that still pair with
-// themselves afterwards are shown as unchanged again.
+// paired with its edited version below them. Those of the lines that are
+// beside a pair of edited lines afterwards, or at an end of the block of
+// changes, are shown as unchanged again.
 func joinBlocks(f *File, m match) {
 	for i := 0; i < len(f.Old); i++ {
 		if m.oldTo[i] < 0 {
@@ -436,8 +437,18 @@ func buildRows(f *File, m match, movedTo, movedFrom []*Move) []Row {
 				ip, new = append(ip, k), append(new, f.New[l])
 			}
 		}
-		for _, p := range pairLines(old, new) {
-			p = [2]int{dp[p[0]], ip[p[1]]}
+		pairs := pairLines(old, new, false)
+		for n, p := range pairs {
+			pairs[n] = [2]int{dp[p[0]], ip[p[1]]}
+		}
+		// weak reports whether deleted line d and inserted line n of the
+		// block are one line without letters or digits that did not move.
+		weak := func(d, n int) bool {
+			return movedTo[dels[d]] == nil && movedFrom[ins[n]] == nil &&
+				f.Old[dels[d]] == f.New[ins[n]] && weight(f.Old[dels[d]]) == 0
+		}
+		pairs = extendPairs(pairs, len(dels), len(ins), weak)
+		for _, p := range pairs {
 			flush(p[0], p[1])
 			r := Row{Kind: Change, Old: dels[p[0]], New: ins[p[1]]}
 			if f.Old[r.Old] == f.New[r.New] {
@@ -448,9 +459,52 @@ func buildRows(f *File, m match, movedTo, movedFrom []*Move) []Row {
 			rows = append(rows, r)
 			di, ii = di+1, ii+1
 		}
+		if len(rows) > 0 && rows[len(rows)-1].Kind == Change {
+			// The lines inserted under an edited line continue its edit.
+			// They come before the remaining deleted lines, which may be
+			// many.
+			flush(di, len(ins))
+		}
 		flush(len(dels), len(ins))
 	}
 	return rows
+}
+
+// extendPairs adds to the pairs of a block the lines that weak reports as
+// pairs too and that are directly above or below a pair or at an end of
+// the block, such as the closing brace under an edited line. The block has
+// dels deleted and ins inserted lines.
+//
+// A brace or a blank line says nothing about where it belongs, so it does
+// not pair on its own: a pair far from every other pair would split the
+// inserted lines around it.
+func extendPairs(pairs [][2]int, dels, ins int, weak func(d, n int) bool) [][2]int {
+	// The ends of the block count as pairs: the lines beyond them are
+	// aligned, or the file ends there.
+	anchors := append(append([][2]int{{-1, -1}}, pairs...), [2]int{dels, ins})
+	var out [][2]int
+	last := anchors[0]
+	for k, p := range anchors {
+		d, n := p[0], p[1]
+		for d-1 > last[0] && n-1 > last[1] && weak(d-1, n-1) {
+			d, n = d-1, n-1
+		}
+		for ; d < p[0]; d, n = d+1, n+1 {
+			out = append(out, [2]int{d, n})
+		}
+		if k == len(anchors)-1 {
+			break
+		}
+		if k > 0 {
+			out = append(out, p)
+		}
+		next := anchors[k+1]
+		for d, n = p[0]+1, p[1]+1; d < next[0] && n < next[1] && weak(d, n); d, n = d+1, n+1 {
+			out = append(out, [2]int{d, n})
+		}
+		last = [2]int{d - 1, n - 1}
+	}
+	return out
 }
 
 // Deleted and inserted lines are paired as one edited line when at least
@@ -464,8 +518,9 @@ const maxPairCells = 40000
 // lines. It returns index pairs into dels and ins, in order. The pairing
 // keeps line order and maximizes the total weight of the words that paired
 // lines have in common, so that a pair sharing much text wins over several
-// pairs that share little.
-func pairLines(dels, ins []string) [][2]int {
+// pairs that share little. With lone, identical lines without letters or
+// digits pair too.
+func pairLines(dels, ins []string, lone bool) [][2]int {
 	if len(dels) == 0 || len(ins) == 0 || len(dels)*len(ins) > maxPairCells {
 		return nil
 	}
@@ -486,7 +541,7 @@ func pairLines(dels, ins []string) [][2]int {
 		for j := range ins {
 			s := 0.0
 			switch {
-			case dels[i] == ins[j]:
+			case dels[i] == ins[j] && (lone || oldTotal[i] > 0):
 				// The small bonus lets identical lines without words,
 				// such as braces, pair when nothing better competes.
 				s = oldTotal[i] + 0.01
@@ -602,7 +657,7 @@ func pairMoved(files []*File, movedFrom [][]*Move) {
 			for i := range new {
 				new[i] = strings.TrimLeft(file.New[j+i], " ")
 			}
-			for _, p := range pairLines(old, new) {
+			for _, p := range pairLines(old, new, true) {
 				c, n := cands[p[0]], j+p[1]
 				from, to := &files[c.File].Rows[del[c.File][c.Line]], &file.Rows[ins[f][n]]
 				from.MovedTo, to.MovedFrom = &Move{f, n}, &Move{c.File, c.Line}

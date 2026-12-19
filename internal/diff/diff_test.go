@@ -487,3 +487,73 @@ func run() {
   }
 `)
 }
+
+// A brace of the old body equals a brace of the new one. Pairing the two
+// would show the new body in two parts, around the brace.
+func TestLoneBraceDoesNotSplitRewrite(t *testing.T) {
+	f := &File{
+		Old: lines(`
+func sync() {
+    state := load()
+    if state.stale() {
+        return
+    }
+    batch := parse(state)
+    store(batch)
+}`),
+		New: lines(`
+func sync() {
+    for _, item := range pending() {
+        emit(item)
+    }
+    done()
+}`),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  func sync() {
+-     state := load()
+-     if state.stale() {
+-         return
+-     }
+-     batch := parse(state)
+-     store(batch)
++     for _, item := range pending() {
++         emit(item)
++     }
++     done()
+  }
+`)
+}
+
+func TestBraceBesideEditedLineIsUnchanged(t *testing.T) {
+	f := &File{
+		Old: lines("start\nif ready(a) {\n    run(a)\n}\nfinish(a)\nend\n"),
+		New: lines("start\nif ready(a, b) {\n    run(a, b)\n}\nfinish(a, b)\nend\n"),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  start
+~ if ready(a) { => if ready(a[, b]) {
+~     run(a) =>     run(a[, b])
+  }
+~ finish(a) => finish(a[, b])
+  end
+`)
+}
+
+func TestInsertedLinesFollowEditedLine(t *testing.T) {
+	f := &File{
+		Old: lines("start\ntotal := sum(a)\ndrain(queue)\nflush()\nend\n"),
+		New: lines("start\ntotal := sum(a, b)\nnotify(user)\nend\n"),
+	}
+	Files([]*File{f})
+	check(t, f, `
+  start
+~ total := sum(a) => total := sum(a[, b])
++ notify(user)
+- drain(queue)
+- flush()
+  end
+`)
+}
