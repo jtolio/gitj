@@ -75,17 +75,26 @@ func expandTabs(s string) string {
 	const width = TabWidth
 	var b strings.Builder
 	col := 0
-	for _, r := range s {
+	for i, r := range s {
 		if r == '\t' {
 			n := width - col%width
 			b.WriteString("    "[:n])
 			col += n
 			continue
 		}
-		b.WriteRune(r)
+		// The bytes are copied as they are, also where they are not
+		// valid UTF-8.
+		_, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteString(s[i : i+size])
 		col++
 	}
 	return b.String()
+}
+
+// Engines holds the ways to diff files, by name. Each fills in the rows
+// of every file as Files does.
+var Engines = map[string]func(files []*File){
+	"cases": Files,
 }
 
 // Files diffs every file. Moves are detected across all of them.
@@ -157,18 +166,11 @@ func realign(a, b []string, m match) {
 	if !slices.Contains(m.oldTo, -1) || !slices.Contains(m.newFrom, -1) {
 		return
 	}
-	trim := func(lines []string) []string {
-		out := make([]string, len(lines))
-		for i, l := range lines {
-			out[i] = strings.TrimLeft(l, " \t")
-		}
-		return out
-	}
 	loose := make([]int, len(a)) // the alignment without indentation
 	for i := range loose {
 		loose[i] = -1
 	}
-	for _, e := range textdiff.Edits(joinLines(trim(a)), joinLines(trim(b))) {
+	for _, e := range textdiff.Edits(joinLines(trimAll(a)), joinLines(trimAll(b))) {
 		if e.Op == zdiff.Match {
 			loose[e.LineNoX] = e.LineNoY
 		}
@@ -289,9 +291,10 @@ const maxMoveCandidates = 64
 // with the same text, ignoring indentation. Both results are indexed by
 // file and then by line.
 //
-// A line diff often aligns a brace or a blank line of a moved block with
-// an unrelated one nearby, which would cut the block short. A move may
-// therefore extend over such lines. It removes them from the alignment in
+// A line diff often aligns a line of a moved block with an equal line
+// near its old or new place, such as a brace or a return statement, which
+// would cut the block short. A move may therefore extend over aligned
+// lines, as extent describes. It removes them from the alignment in
 // matches, so that they count as deleted and inserted.
 func findMoves(files []*File, matches []match) (movedTo, movedFrom [][]*Move) {
 	type loc struct{ file, line int }
@@ -311,19 +314,45 @@ func findMoves(files []*File, matches []match) (movedTo, movedFrom [][]*Move) {
 			}
 		}
 	}
-	// extent returns the number of lines that old line i of file f and the
-	// candidate have in common from their start.
+	// extent returns the number of lines of the block that starts at old
+	// line i of file f and at the candidate. The block starts at lines that
+	// are aligned with nothing. It extends over equal lines that are
+	// aligned with other lines, as a line diff aligns the lines that a
+	// moved block has in common with what is near its old or new place,
+	// while the lines of the block that are aligned with nothing weigh
+	// more than the alignments that it takes the place of.
 	extent := func(f, i int, c loc) int {
-		n := 0
-		for ; i+n < len(oldKey[f]) && c.line+n < len(newKey[c.file]); n++ {
-			o, w := i+n, c.line+n
+		// gain is the weight of the lines so far that are aligned with
+		// nothing, and loss the weight of the alignments that the move
+		// would take the place of.
+		n, gain, loss := 0, 0, 0
+		for k := 0; i+k < len(oldKey[f]) && c.line+k < len(newKey[c.file]); k++ {
+			o, w := i+k, c.line+k
 			key := oldKey[f][o]
 			if key != newKey[c.file][w] || movedTo[f][o] != nil || movedFrom[c.file][w] != nil {
 				break
 			}
-			aligned := matches[f].oldTo[o] >= 0 || matches[c.file].newFrom[w] >= 0
-			if aligned && (n == 0 || weight(key) > 0 || f == c.file && matches[f].oldTo[o] == w) {
+			if f == c.file && matches[f].oldTo[o] == w {
+				break // the line is in place
+			}
+			aligned := 0
+			if matches[f].oldTo[o] >= 0 {
+				aligned++
+			}
+			if matches[c.file].newFrom[w] >= 0 {
+				aligned++
+			}
+			if aligned > 0 && k == 0 {
 				break
+			}
+			if aligned == 0 {
+				gain += weight(key)
+			}
+			loss += aligned * weight(key)
+			// The block ends at a line that is aligned with nothing, or
+			// that has no letters or digits.
+			if (aligned == 0 || weight(key) == 0) && (gain > loss || loss == 0) {
+				n = k + 1
 			}
 		}
 		for n > 0 && oldKey[f][i+n-1] == "" {
@@ -409,10 +438,16 @@ func weight(s string) int {
 	return n
 }
 
+// unindent returns a line without its indentation. Two lines are the same
+// but for their indentation when this is equal.
+func unindent(s string) string {
+	return strings.TrimLeft(s, " \t")
+}
+
 func trimAll(lines []string) []string {
 	out := make([]string, len(lines))
 	for i, l := range lines {
-		out[i] = strings.TrimSpace(l)
+		out[i] = unindent(l)
 	}
 	return out
 }
@@ -426,7 +461,7 @@ func buildRows(f *File, m match, movedTo, movedFrom []*Move) []Row {
 				// Only the indentation changed. The side with more of it
 				// has the surplus marked.
 				r.Kind = Change
-				old, new := len(f.Old[i])-len(strings.TrimLeft(f.Old[i], " \t")), len(f.New[j])-len(strings.TrimLeft(f.New[j], " \t"))
+				old, new := len(f.Old[i])-len(unindent(f.Old[i])), len(f.New[j])-len(unindent(f.New[j]))
 				if old > new {
 					r.OldMarks = []Mark{{new, old}}
 				} else {
@@ -544,6 +579,20 @@ const minSimilarity = 0.5
 // Blocks with more candidate pairs than this are not searched for edits.
 const maxPairCells = 40000
 
+// A block whose deleted lines and inserted lines have more words than
+// this, as the product of the two numbers, has the words of its lines
+// compared without their order. A line of a minified file can have many
+// thousands of words.
+const maxPairWords = 50_000_000
+
+func countWords(lines [][]word) int {
+	n := 0
+	for _, l := range lines {
+		n += len(l)
+	}
+	return n
+}
+
 // pairLines chooses which deleted lines were edited into which inserted
 // lines. It returns index pairs into dels and ins, in order. The pairing
 // keeps line order and maximizes the total weight of the words that paired
@@ -564,6 +613,13 @@ func pairLines(dels, ins []string, lone bool) [][2]int {
 	for j, l := range ins {
 		newWords[j], newTotal[j] = words(l)
 	}
+	// Comparing the words of two lines in order takes time in proportion
+	// to the product of their numbers. Where that is too much for the
+	// block, the words are compared without their order.
+	common := commonWeight
+	if oldCount, newCount := countWords(oldWords), countWords(newWords); oldCount*newCount > maxPairWords {
+		common = unorderedWeight
+	}
 	w := len(ins) + 1
 	score := make([]float64, len(dels)*len(ins)) // 0 for lines that may not pair
 	best := make([]float64, (len(dels)+1)*w)
@@ -576,9 +632,9 @@ func pairLines(dels, ins []string, lone bool) [][2]int {
 				// such as braces, pair when nothing better competes.
 				s = oldTotal[i] + 0.01
 			case oldTotal[i]+newTotal[j] > 0:
-				common := commonWeight(oldWords[i], newWords[j])
-				if 2*common/(oldTotal[i]+newTotal[j]) >= minSimilarity {
-					s = common
+				c := common(oldWords[i], newWords[j])
+				if 2*c/(oldTotal[i]+newTotal[j]) >= minSimilarity {
+					s = c
 				}
 			}
 			score[i*len(ins)+j] = s
@@ -682,10 +738,10 @@ func pairMoved(files []*File, movedFrom [][]*Move) {
 			}
 			old, new := make([]string, len(cands)), make([]string, k-j)
 			for i, c := range cands {
-				old[i] = strings.TrimLeft(files[c.File].Old[c.Line], " ")
+				old[i] = unindent(files[c.File].Old[c.Line])
 			}
 			for i := range new {
-				new[i] = strings.TrimLeft(file.New[j+i], " ")
+				new[i] = unindent(file.New[j+i])
 			}
 			for _, p := range pairLines(old, new, true) {
 				c, n := cands[p[0]], j+p[1]
@@ -777,6 +833,23 @@ func commonWeight(a, b []word) float64 {
 		prev, cur = cur, prev
 	}
 	return prev[len(b)]
+}
+
+// unorderedWeight returns the total weight of the words that a and b have
+// in common, whatever their order. It is at least commonWeight.
+func unorderedWeight(a, b []word) float64 {
+	count := make(map[string]int, len(a))
+	for _, w := range a {
+		count[w.text]++
+	}
+	total := 0.0
+	for _, w := range b {
+		if count[w.text] > 0 {
+			count[w.text]--
+			total += w.weight
+		}
+	}
+	return total
 }
 
 // token is a word, a run of spaces, or a single other character.
