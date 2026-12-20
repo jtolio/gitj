@@ -160,8 +160,8 @@ func TestMetaSwap(t *testing.T) {
 		for i, f := range a {
 			b[i] = &File{Old: f.New, New: f.Old}
 		}
-		diffFiles(a)
-		diffFiles(b)
+		Files(a)
+		Files(b)
 		sigs := map[string]bool{}
 		aOld, aNew := actual(a)
 		bOld, bNew := actual(b)
@@ -310,7 +310,7 @@ func describeFiles(files []*File) string {
 
 func baseRows(s *scen) ([]*File, [][]string) {
 	files := s.build()
-	diffFiles(files)
+	Files(files)
 	ident := make([]int, len(files))
 	for i := range ident {
 		ident[i] = i
@@ -332,7 +332,7 @@ func TestMetaFileOrder(t *testing.T) {
 		for i, p := range perm {
 			variant[p] = in[i]
 		}
-		diffFiles(variant)
+		Files(variant)
 		// File i of the base call is file perm[i] of the variant.
 		inv := make([]int, len(perm))
 		for i, p := range perm {
@@ -400,7 +400,7 @@ func TestMetaUnrelatedFile(t *testing.T) {
 			variant = append(in, extra.build()...)
 			fileMap = append(fileMap, -1)
 		}
-		diffFiles(variant)
+		Files(variant)
 		keys := rowKeys(variant, fileMap, identity, identity, 0)[:len(base)]
 		notes := compareRows(base, keys, sigs, "unrelated file added")
 		return sigs, describeFiles(files) + "unrelated file:\n" + describeFiles(extra.build()) + notes
@@ -450,7 +450,7 @@ func TestMetaUnrelatedFunction(t *testing.T) {
 			v.Old = slices.Insert(slices.Clone(v.Old), 2, add...)
 			v.New = slices.Insert(slices.Clone(v.New), 2, add...)
 		}
-		diffFiles(variant)
+		Files(variant)
 		ident := make([]int, len(variant))
 		for i := range ident {
 			ident[i] = i
@@ -497,7 +497,7 @@ func TestMetaIndent(t *testing.T) {
 				}
 			}
 		}
-		diffFiles(variant)
+		Files(variant)
 		ident := make([]int, len(variant))
 		for i := range ident {
 			ident[i] = i

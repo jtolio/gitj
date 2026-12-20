@@ -696,7 +696,7 @@ type tcase struct {
 
 func (tc *tcase) sigs(s *scen) (map[string]bool, []*File, []mismatch) {
 	files := s.build()
-	diffFiles(files)
+	Files(files)
 	mm := s.diffTruth(files)
 	out := map[string]bool{}
 	for _, m := range mm {

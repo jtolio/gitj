@@ -323,7 +323,7 @@ func runChecked(in input) (fs []*File, v []string) {
 				v = append(v, fmt.Sprintf("panic: %v", p))
 			}
 		}()
-		diffFiles(fs)
+		Files(fs)
 	}()
 	if len(v) > 0 {
 		return fs, v
@@ -338,7 +338,7 @@ func runChecked(in input) (fs []*File, v []string) {
 	}
 	v = append(v, violations(fs)...)
 	again := in.files()
-	diffFiles(again)
+	Files(again)
 	for i := range fs {
 		if !reflect.DeepEqual(fs[i].Rows, again[i].Rows) {
 			v = append(v, fmt.Sprintf("nondeterministic: file %d differs on a second run", i))
@@ -349,7 +349,7 @@ func runChecked(in input) (fs []*File, v []string) {
 	for i, f := range fs {
 		first[i] = slices.Clone(f.Rows)
 	}
-	diffFiles(fs)
+	Files(fs)
 	for i := range fs {
 		if !reflect.DeepEqual(fs[i].Rows, first[i]) {
 			v = append(v, fmt.Sprintf("not-idempotent: file %d differs when Files runs again on it", i))
@@ -361,7 +361,7 @@ func runChecked(in input) (fs []*File, v []string) {
 		self = append(self, [2][]string{f[0], f[0]}, [2][]string{f[1], f[1]})
 	}
 	sf := self.files()
-	diffFiles(sf)
+	Files(sf)
 	for i, f := range sf {
 		if len(f.Rows) != len(f.Old) || f.Added != 0 || f.Removed != 0 {
 			v = append(v, fmt.Sprintf("self-diff: version %d against itself has %d rows for %d lines", i, len(f.Rows), len(f.Old)))
@@ -700,7 +700,7 @@ func (r *report) flush(t *testing.T, cases int) {
 			}
 		}
 		say := t.Errorf
-		if *fuzzKnown && knownClasses[c] && *engineName == "cases" {
+		if *fuzzKnown && knownClasses[c] {
 			say = t.Logf
 		}
 		say("class %q: %d of %d cases (first from %s)\n%s\nminimized input:\n%s%s",

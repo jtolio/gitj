@@ -67,7 +67,7 @@ func TestLargeInputs(t *testing.T) {
 	for _, c := range cases {
 		start := time.Now()
 		fs := c.in.files()
-		diffFiles(fs)
+		Files(fs)
 		d := time.Since(start)
 		v := violations(fs)
 		if len(v) > 5 {

@@ -10,7 +10,7 @@ import (
 
 func rowsOf(old, new []string) *File {
 	f := &File{Old: old, New: new}
-	diffFiles([]*File{f})
+	Files([]*File{f})
 	return f
 }
 
@@ -42,7 +42,7 @@ func TestTrailingSpaceIsAMove(t *testing.T) {
 func TestTrailingSpaceMoveAcrossFiles(t *testing.T) {
 	a := &File{Old: []string{"abcdefghijklmnopqrst\f"}}
 	b := &File{New: []string{"abcdefghijklmnopqrst  x"[:21]}}
-	diffFiles([]*File{a, b})
+	Files([]*File{a, b})
 	t.Logf("file 0:\n%sfile 1:\n%s", render(a), render(b))
 	if v := violations([]*File{a, b}); len(v) > 0 {
 		t.Error(strings.Join(v, "\n"))
@@ -52,7 +52,6 @@ func TestTrailingSpaceMoveAcrossFiles(t *testing.T) {
 // Two lines that swap places both show as changed: the line without letters
 // as deleted and inserted, the other as moved to the next row.
 func TestSwapWithBrace(t *testing.T) {
-	knownWrong(t, "cases")
 	f := rowsOf([]string{"{", "alpha beta gamma delta epsilon"}, []string{"alpha beta gamma delta epsilon", "{"})
 	t.Logf("\n%s", render(f))
 	if v := violations([]*File{f}); len(v) > 0 {
@@ -72,7 +71,6 @@ func TestSwapWithBrace(t *testing.T) {
 // A line whose indentation changed, and which passed no line, shows as moved
 // to the next row.
 func TestReindentedLineIsAMove(t *testing.T) {
-	knownWrong(t, "cases")
 	f := rowsOf(
 		[]string{"} else {", "func (s *Server) handle(w Writer, r *Request) {", "var cache = map[string]*Entry{}"},
 		[]string{" func (s *Server) handle(w Writer, r *Request) {", "var cache = map[string]*Entry{}", " } else {", "var cache = map[string]*Entry{}", ""})
@@ -85,7 +83,6 @@ func TestReindentedLineIsAMove(t *testing.T) {
 // Indentation of the same length in tabs and in spaces gives an empty mark.
 // Lines expands tabs, so only lines that did not come from Lines get here.
 func TestEmptyMark(t *testing.T) {
-	knownWrong(t, "cases")
 	f := rowsOf([]string{"    s.mu.Lock()"}, []string{"   \ts.mu.Lock()"})
 	t.Logf("%+v", f.Rows)
 	if v := violations([]*File{f}); len(v) > 0 {
