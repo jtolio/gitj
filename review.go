@@ -328,7 +328,7 @@ func (a *App) goToThread(t *forge.Thread) {
 	_, version, commit := origin(a.mr, t)
 	a.jumpThread = t
 	if row, ok := a.history.rowOf[repo.ParseHash(commit)]; commit != "" && ok {
-		a.pickCommit(row, false, false)
+		a.pickCommit(row, false)
 	} else if version >= 0 {
 		a.selectVersion(version)
 	} else {

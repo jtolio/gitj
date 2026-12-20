@@ -100,6 +100,9 @@ type historyPanel struct {
 	more      widget.Clickable
 	idText    widget.Selectable // the commit ID in the header
 	idPrimary primaryText       // the selection in the commit ID, for the primary selection
+	// idSelect asks the next frame to select the whole commit ID. The
+	// ID can only be selected once its text is laid out.
+	idSelect bool
 	// idTag receives the clicks on the commit ID, and idPress is where
 	// the pointer went down.
 	idTag   bool
@@ -324,6 +327,8 @@ func (a *App) showHistory(hist *repo.History) {
 	h.clicks = make([]widget.Clickable, len(hist.Commits))
 	h.arrows = make([]widget.Clickable, len(hist.Commits))
 	h.cursor = cursor
+	// The ID stays selected when the same selection is shown again.
+	idSelect := h.idSelect || h.idText.SelectionLen() > 0
 	h.setSelection(sel, anchor)
 	if version >= 0 {
 		// A selected version stays selected, or the current version if
@@ -331,6 +336,7 @@ func (a *App) showHistory(hist *repo.History) {
 		h.mr = a.mr
 		h.setVersion(min(version, len(a.mr.Versions)-1))
 	}
+	h.idSelect = idSelect
 	h.markPinned()
 	h.arrange()
 	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
@@ -514,8 +520,9 @@ func (a *App) selectVersion(v int) {
 
 // setVersion makes a version of the merge request the selection.
 func (h *historyPanel) setVersion(v int) {
-	h.setSelection(nil, -1)
-	h.version = v
+	h.sel, h.anchor, h.version = nil, -1, v
+	h.idText.ClearSelection()
+	h.idSelect = true
 	h.cursor = -(len(h.mr.Versions) - v) // the row of the version
 	h.selected = h.between(h.versionRange())
 }
@@ -600,9 +607,17 @@ func (h *historyPanel) setOpen(i int, open bool) {
 	h.arrange()
 }
 
+// setSelection makes the given commits the selection, or the top commit
+// when there are none: only a history without commits has no selection.
+// Their ID in the header becomes selected text, which ctrl-C copies and
+// a click of the middle button pastes.
 func (h *historyPanel) setSelection(sel []int, anchor int) {
+	if len(sel) == 0 && len(h.hist.Commits) > 0 {
+		sel, anchor, h.cursor = []int{0}, 0, 0
+	}
 	h.sel, h.anchor, h.version = sel, anchor, -1
 	h.idText.ClearSelection()
+	h.idSelect = len(sel) > 0
 	h.selected = make([]bool, len(h.hist.Commits))
 	for _, i := range sel {
 		h.selected[i] = true
@@ -650,9 +665,8 @@ func (a *App) selectCommits(sel []int, anchor int) {
 
 // pickCommit handles a click or a cursor move onto commit i. With extend
 // it selects the commits between the anchor and i when a chain of parent
-// links connects them. With toggle, picking the only selected commit
-// clears the selection.
-func (a *App) pickCommit(i int, extend, toggle bool) {
+// links connects them.
+func (a *App) pickCommit(i int, extend bool) {
 	h := &a.history
 	h.cursor = i
 	if extend && h.anchor >= 0 {
@@ -660,10 +674,6 @@ func (a *App) pickCommit(i int, extend, toggle bool) {
 			a.selectCommits(path, h.anchor)
 			return
 		}
-	}
-	if toggle && len(h.sel) == 1 && h.sel[0] == i {
-		a.selectCommits(nil, -1)
-		return
 	}
 	a.selectCommits([]int{i}, i)
 }
@@ -698,7 +708,7 @@ func (a *App) historyKey(name key.Name, shift bool) {
 		if at < extra {
 			a.selectVersion(len(a.mr.Versions) - 1 - at)
 		} else {
-			a.pickCommit(h.display[at-extra], shift, false)
+			a.pickCommit(h.display[at-extra], shift)
 		}
 		if at < extra {
 			scrollIntoView(&h.versionList, at)
@@ -772,6 +782,9 @@ func (a *App) layoutHistory(gtx C) D {
 						// with ctrl-C, like any text.
 						l := a.code(id, colFg)
 						l.State, l.SelectionColor = &h.idText, colSelected
+						// The ID of a newly selected commit is selected
+						// without the keyboard focus.
+						h.idText.PaintSelectionWhenUnfocused = true
 						// A click that is not a drag selects the whole ID.
 						// The text handles the pointer itself, so the click
 						// is watched from the area around it.
@@ -793,9 +806,13 @@ func (a *App) layoutHistory(gtx C) D {
 							case e.Kind == pointer.Press:
 								h.idPress = e.Position
 							case e.Position.Sub(h.idPress) == (f32.Point{}) && h.idText.SelectionLen() == 0:
-								h.idText.SetCaret(0, utf8.RuneCountInString(id))
-								gtx.Execute(op.InvalidateCmd{})
+								h.idSelect = true
 							}
+						}
+						if h.idSelect {
+							h.idSelect = false
+							h.idText.SetCaret(0, utf8.RuneCountInString(id))
+							gtx.Execute(op.InvalidateCmd{})
 						}
 						// Text selected in the ID is offered for a paste
 						// with the middle button. The selection is read
@@ -954,7 +971,7 @@ func (a *App) layoutCommits(gtx C, apply *func()) D {
 						break
 					}
 					extend := click.Modifiers.Contain(key.ModShift)
-					*apply = func() { a.pickCommit(i, extend, true) }
+					*apply = func() { a.pickCommit(i, extend) }
 				}
 				if h.arrows[i].Clicked(gtx) {
 					*apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }

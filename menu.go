@@ -91,7 +91,7 @@ func (a *App) commitMenu(i int) {
 		{"Copy hash", func(gtx C) { a.copyText(gtx, c.Hash.String()) }},
 		{"Copy subject", func(gtx C) { a.copyText(gtx, c.Subject) }},
 	}
-	a.openMenu(append(items, a.compareItems(a.history.selected[i], func() { a.pickCommit(i, false, false) })...)...)
+	a.openMenu(append(items, a.compareItems(a.history.selected[i], func() { a.pickCommit(i, false) })...)...)
 }
 
 // versionMenu opens the menu of the row of a version of the merge request.

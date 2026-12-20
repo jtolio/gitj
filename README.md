@@ -99,13 +99,15 @@ branch keeps only the link to the merge commit that brought it in, so it hangs
 off that merge as a short stub, at any depth of nesting. Branches that are not
 merged keep the line to their fork point.
 
-- Click a commit to select it. Click it again to clear the selection.
+- Click a commit to select it. A commit is always selected. When a refresh
+  finds none of the selected commits, as after the uncommitted changes were
+  committed, it selects the top row.
 - Shift-click another commit to select every commit between the two, when a
   chain of parent links connects them.
 - The header shows the start of the hash of the selected commit, or of the two
-  ends of the range that a longer selection is compared over. A click on it
-  selects it, and ctrl-C or "Copy" then copies the hashes in full. A drag
-  selects a part.
+  ends of the range that a longer selection is compared over. Selecting
+  commits selects this text, as a click on it does, and ctrl-C or "Copy" then
+  copies the hashes in full. A drag selects a part.
 - "Branches | Merges only" hides the commits of merged branches, so that each
   merge is one row. The arrow on a merge row opens that one branch.
 
@@ -179,9 +181,7 @@ and tests last: `foo.proto`, `foo.h`, `foo.cc`, `foo_test.cc`. The `]` and `[`
 keys move through the changed files in that order.
 
 The first entry, "Commit message", shows the hash, parents, author, committer,
-dates, refs and message of every selected commit. With no commit selected, the
-tree shows the files at the top of the history with nothing marked, and the
-first entry says so.
+dates, refs and message of every selected commit.
 
 Selecting other commits opens the first entry again. A refresh keeps the open
 file when the selection still has it.

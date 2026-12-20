@@ -595,8 +595,6 @@ func (a *App) key(name key.Name, shift bool) {
 			a.closeBeside()
 		case a.history.pinned != nil:
 			a.endCompare()
-		default:
-			a.selectCommits(nil, -1)
 		}
 	default:
 		switch a.focus {
@@ -659,9 +657,10 @@ func (a *App) nextChangedFile(step int) {
 
 const keyHelp = `
 Mouse:
-  click a commit          select it, or clear the selection if it is the only one
+  click a commit          select it
   shift-click a commit    select the commits between it and the last clicked one
-  click the hash          select all of it, or drag to select a part, then ctrl-C copies
+  click the hash          select all of it, or drag to select a part, then ctrl-C copies.
+                          Selecting a commit selects its hash too
   click "Copy"            copy the full hash (a range copies as from..to)
   click a move arrow      side by side, show the file at the other end of the move over the
                           other side, with the line beside its other end. Escape closes it.
@@ -717,7 +716,7 @@ Keys:
   u                       list the references to that name (language server)
   Backspace               go back to where the last jump came from (shift goes forward)
   Enter                   show the line of the result at the cursor
-  Escape                  close the results, end a comparison, or clear the commit selection
+  Escape                  close the results or end a comparison
   ?                       show this list, any key or click closes it
 `
 

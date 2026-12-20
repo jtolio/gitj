@@ -292,11 +292,11 @@ func (a *App) scrollSelection(gtx C, size image.Point) {
 }
 
 // copySelection puts the selected text on the clipboard: the selection
-// in the commit hash while that has the keyboard, otherwise the selected
-// code.
+// in the commit hash while that has the keyboard or no code is selected,
+// otherwise the selected code.
 func (a *App) copySelection(gtx C) {
 	text := a.file.selectedText()
-	if a.history.idText.Focused() {
+	if text == "" || a.history.idText.Focused() {
 		text = a.history.selectedID()
 	}
 	if text != "" {

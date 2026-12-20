@@ -43,3 +43,20 @@ func TestVersionStaysSelectedAsHistoryGrows(t *testing.T) {
 		t.Errorf("selected rows %v, want %v", h.selected, want)
 	}
 }
+
+func TestTopIsSelectedWhenSelectionIsGone(t *testing.T) {
+	a := &App{}
+	h := &a.history
+	a.showHistory(linearHistory(4, 4))
+	h.setSelection([]int{2, 3}, 3)
+
+	// The next history has other commits, so the selected ones are gone.
+	next := linearHistory(4, 4)
+	for i, c := range next.Commits {
+		c.Hash = repo.ParseHash(fmt.Sprintf("%040x", i+101))
+	}
+	a.showHistory(next)
+	if !slices.Equal(h.sel, []int{0}) || h.anchor != 0 || h.cursor != 0 {
+		t.Errorf("selection %v, anchor %d and cursor %d, want the top commit", h.sel, h.anchor, h.cursor)
+	}
+}
