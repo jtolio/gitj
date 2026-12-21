@@ -859,8 +859,11 @@ func (a *App) layoutHistory(gtx C) D {
 						// is watched from the area around it.
 						rec := op.Record(gtx.Ops)
 						d := layout.Inset{Left: 16, Right: 8}.Layout(gtx, func(gtx C) D {
-							// The box has room for the IDs of a range.
-							gtx.Constraints.Min.X = int(27*a.cell.advance) + gtx.Dp(8)
+							// The box is as wide as its text and the caret
+							// after it, and no narrower than one hash. Text
+							// longer than the most that it grows to scrolls.
+							chars := min(max(utf8.RuneCountInString(e.Text()), 12), 60) + 1
+							gtx.Constraints.Min.X = int(float32(chars)*a.cell.advance) + gtx.Dp(8)
 							gtx.Constraints.Max.X = gtx.Constraints.Min.X
 							return layout.Background{}.Layout(gtx, fill(colBg), func(gtx C) D {
 								return layout.Inset{Left: 4, Right: 4, Top: 1, Bottom: 1}.Layout(gtx, box.Layout)
