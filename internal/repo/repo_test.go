@@ -314,6 +314,53 @@ git rev-parse HEAD
 	}
 }
 
+// A branch whose name is also the start of the hash of another commit
+// resolves to the branch, as in git.
+func TestResolvePrefersRefToHashPrefix(t *testing.T) {
+	dir := script(t, `
+commit one
+name=$(git rev-parse HEAD | cut -c1-4)
+commit two
+commit three
+git branch "$name"
+git tag -a -m annotated v1 HEAD~1
+echo "$name" > ../name
+`)
+	t.Cleanup(func() { os.Remove(filepath.Join(filepath.Dir(dir), "name")) })
+	name, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "name"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := strings.TrimSpace(string(name))
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for rev, want := range map[string]string{
+		branch:        "HEAD",
+		branch + "~1": "HEAD~1",
+		"v1":          "HEAD~1",
+		"main~2":      "HEAD~2",
+	} {
+		out, err := exec.Command("git", "-C", dir, "rev-parse", want+"^{commit}").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := r.Resolve(rev); !ok || got.String() != strings.TrimSpace(string(out)) {
+			t.Errorf("Resolve(%q) = %s, %v, want %s", rev, got, ok, want)
+		}
+	}
+	// The history that starts at the branch starts at its commit.
+	hist, err := r.Log(10, false, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subjects(hist); !strings.HasPrefix(got, "three") {
+		t.Errorf("history of the branch is %q, want it to start at three", got)
+	}
+}
+
 // A shallow repository lacks the parents of the commits where its history
 // was cut off. The history ends there.
 func TestLogOfShallowRepository(t *testing.T) {

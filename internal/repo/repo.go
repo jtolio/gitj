@@ -157,26 +157,50 @@ func ParseHash(s string) Hash {
 	return plumbing.NewHash(s)
 }
 
-// Resolves reports whether rev names a commit, as a hash, a ref name or
-// an expression such as HEAD~2.
-func (r *Repo) Resolves(rev string) bool {
+// Resolve returns the commit that rev names, as a hash, a ref name or an
+// expression such as HEAD~2.
+func (r *Repo) Resolve(rev string) (Hash, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	resolves := func() bool {
-		h, err := r.r.ResolveRevision(plumbing.Revision(rev))
+	resolve := func() (Hash, bool) {
+		h, err := r.revision(rev)
 		if err != nil {
-			return false
+			return Hash{}, false
 		}
 		_, err = r.r.CommitObject(*h)
-		return err == nil
+		return *h, err == nil
 	}
-	if resolves() {
-		return true
+	if h, ok := resolve(); ok {
+		return h, true
 	}
 	// The commit may be in a pack that a fetch added since the packs
 	// were last listed.
 	r.st.Reindex()
-	return resolves()
+	return resolve()
+}
+
+// revision returns the object that rev names. A name that is both a ref
+// and the start of a hash is the ref, as in git, also before a suffix such
+// as ~2. The library alone takes the hash.
+func (r *Repo) revision(rev string) (*plumbing.Hash, error) {
+	name := rev
+	if i := strings.IndexAny(rev, "^~@:"); i > 0 {
+		name = rev[:i]
+	}
+	for _, rule := range plumbing.RefRevParseRules {
+		full := fmt.Sprintf(rule, name)
+		if _, err := r.r.Reference(plumbing.ReferenceName(full), true); err == nil {
+			rev = full + rev[len(name):]
+			break
+		}
+	}
+	return r.r.ResolveRevision(plumbing.Revision(rev))
+}
+
+// Resolves reports whether rev names a commit.
+func (r *Repo) Resolves(rev string) bool {
+	_, ok := r.Resolve(rev)
+	return ok
 }
 
 func Open(path string) (*Repo, error) {
@@ -464,7 +488,7 @@ func (r *Repo) Walk(all bool, rev string, extra ...string) (*Walk, error) {
 	w.refs[head.Hash()] = append(w.refs[head.Hash()], Ref{"HEAD", RefHead})
 	w.tip = head.Hash()
 	if rev != "" {
-		h, err := r.r.ResolveRevision(plumbing.Revision(rev))
+		h, err := r.revision(rev)
 		if err != nil {
 			return nil, fmt.Errorf("resolve revision %q: %w", rev, err)
 		}
@@ -475,7 +499,7 @@ func (r *Repo) Walk(all bool, rev string, extra ...string) (*Walk, error) {
 	for _, name := range extra {
 		h := plumbing.NewHash(name)
 		if !plumbing.IsHash(name) {
-			resolved, err := r.r.ResolveRevision(plumbing.Revision(name))
+			resolved, err := r.revision(name)
 			if err != nil {
 				continue
 			}
