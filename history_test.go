@@ -44,6 +44,31 @@ func TestVersionStaysSelectedAsHistoryGrows(t *testing.T) {
 	}
 }
 
+func TestRevealOpensTheBranchesThatHideACommit(t *testing.T) {
+	// Commit 0 merges a branch, whose commit 1 merges another branch
+	// with the one commit 2. Commits 3 and 4 are the mainline.
+	hash := func(i int) repo.Hash { return repo.ParseHash(fmt.Sprintf("%040x", i+1)) }
+	hist := &repo.History{Tip: hash(0)}
+	for i, parents := range [][]int{{3, 1}, {4, 2}, {4}, {4}, {}} {
+		c := &repo.Commit{Hash: hash(i), Parents: parents}
+		if len(parents) > 0 {
+			c.FirstParent = hash(parents[0])
+		}
+		hist.Commits = append(hist.Commits, c)
+	}
+	a := &App{}
+	h := &a.history
+	a.showHistory(hist)
+	h.setCollapsed(true)
+	if want := []int{0, -1, -1, 1, 2}; !slices.Equal(h.pos, want) {
+		t.Fatalf("rows of the commits %v, want %v", h.pos, want)
+	}
+	h.reveal(2)
+	if want := []int{0, 1, 2, 3, 4}; !slices.Equal(h.pos, want) {
+		t.Errorf("rows of the commits %v after reveal, want %v", h.pos, want)
+	}
+}
+
 func TestTopIsSelectedWhenSelectionIsGone(t *testing.T) {
 	a := &App{}
 	h := &a.history

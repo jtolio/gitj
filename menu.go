@@ -49,6 +49,7 @@ func (a *App) trackPointer(gtx C) {
 		}
 		if e, ok := ev.(pointer.Event); ok {
 			a.pressed = e.Position
+			a.history.idLeave = true
 		}
 	}
 }

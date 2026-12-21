@@ -494,12 +494,20 @@ func (a *App) handleKeys(gtx C) {
 		key.Filter{Name: "C", Required: key.ModShortcut},
 		key.Filter{Optional: key.ModShift},
 	}
-	if a.compose != nil {
-		// Typing goes to the comment box. Only these keys are taken.
+	// Typing goes to the comment box, or to the box of the commit ID while
+	// it has the keyboard. Only these keys are taken.
+	typing := gtx.Focused(&a.history.idText)
+	switch {
+	case a.compose != nil:
 		filters = []event.Filter{
 			key.Filter{Name: key.NameEscape},
 			key.Filter{Name: key.NameReturn, Required: key.ModShortcut},
 			key.Filter{Name: key.NameEnter, Required: key.ModShortcut},
+		}
+	case typing:
+		filters = []event.Filter{
+			key.Filter{Name: key.NameEscape},
+			key.Filter{Name: "C", Required: key.ModShortcut},
 		}
 	}
 	for {
@@ -516,6 +524,8 @@ func (a *App) handleKeys(gtx C) {
 			a.submitKey = true
 		case e.Modifiers.Contain(key.ModShortcut):
 			a.copySelection(gtx)
+		case typing:
+			gtx.Execute(key.FocusCmd{}) // Escape shows the ID again
 		default:
 			a.key(e.Name, e.Modifiers.Contain(key.ModShift))
 		}
@@ -661,6 +671,8 @@ Mouse:
   shift-click a commit    select the commits between it and the last clicked one
   click the hash          select all of it, or drag to select a part, then ctrl-C copies.
                           Selecting a commit selects its hash too
+  type over the hash      a revision, such as a hash, a branch or HEAD~2. Enter selects its
+                          commit, and adds its history if it is not shown. Escape cancels
   click "Copy"            copy the full hash (a range copies as from..to)
   click a move arrow      side by side, show the file at the other end of the move over the
                           other side, with the line beside its other end. Escape closes it.

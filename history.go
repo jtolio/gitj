@@ -103,15 +103,19 @@ type historyPanel struct {
 	clicks    []widget.Clickable // one per commit
 	arrows    []widget.Clickable // one per commit, used by merges that own a branch
 	more      widget.Clickable
-	idText    widget.Selectable // the commit ID in the header
-	idPrimary primaryText       // the selection in the commit ID, for the primary selection
+	// idText is the box in the header that shows the ID of the selection.
+	// A revision typed into it is selected with Enter.
+	idText    widget.Editor
+	idPrimary primaryText // the selection in the commit ID, for the primary selection
 	// idSelect asks the next frame to select the whole commit ID. The
 	// ID can only be selected once its text is laid out.
 	idSelect bool
 	// idTag receives the clicks on the commit ID, and idPress is where
-	// the pointer went down.
+	// the pointer went down. idLeave says that the pointer went down
+	// somewhere, which ends the typing unless it was on the ID.
 	idTag   bool
 	idPress f32.Point
+	idLeave bool
 	copyID  widget.Clickable // the button that copies the commit ID
 	copied  time.Time        // when the commit ID was last copied
 	// refresh and submit are the buttons that act on the merge request.
@@ -346,6 +350,40 @@ func (a *App) showHistory(hist *repo.History) {
 	h.arrange()
 	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
 		h.list.Position.First = h.pos[top]
+	}
+}
+
+// goToRevision selects the commit that a revision names, such as a hash,
+// a branch or HEAD~2, and shows its row. A commit that the history lacks
+// is added to it, with the commits that it leads to.
+func (a *App) goToRevision(rev string) {
+	hash, ok := a.repo.Resolve(rev)
+	if !ok {
+		a.err = fmt.Errorf("%s is not a revision of the repository", rev)
+		return
+	}
+	h := &a.history
+	if _, ok := h.rowOf[hash]; !ok {
+		// A history shows the commits that it starts at, however old
+		// they are.
+		a.tips = append(a.tips, hash.String())
+		if err := a.loadHistory(); err != nil {
+			a.err = err
+			return
+		}
+	}
+	i := h.rowOf[hash]
+	h.reveal(i)
+	a.focus = panelHistory
+	a.pickCommit(i, false)
+	scrollIntoView(&h.list, h.pos[i])
+}
+
+// reveal opens the merged branches that hide commit i.
+func (h *historyPanel) reveal(i int) {
+	for merge := i; h.chain[merge] > 0; {
+		merge = h.owner[h.chain[merge]]
+		h.setOpen(merge, true)
 	}
 }
 
@@ -783,18 +821,45 @@ func (a *App) layoutHistory(gtx C) D {
 									}))
 							})
 						}
-						// The ID can be selected with the mouse and copied
-						// with ctrl-C, like any text.
-						l := a.code(id, colFg)
-						l.State, l.SelectionColor = &h.idText, colSelected
+						// The ID is in a box to type in. Its text can be
+						// selected with the mouse and copied with ctrl-C.
 						// The ID of a newly selected commit is selected
 						// without the keyboard focus.
-						h.idText.PaintSelectionWhenUnfocused = true
+						e := &h.idText
+						e.SingleLine, e.Submit, e.PaintSelectionWhenUnfocused = true, true, true
+						for {
+							ev, ok := e.Update(gtx)
+							if !ok {
+								break
+							}
+							// Enter goes to the revision that was typed,
+							// and gives the keys back to the panels.
+							if s, ok := ev.(widget.SubmitEvent); ok {
+								if rev := strings.TrimSpace(s.Text); rev != "" && rev != id {
+									apply = func() { a.goToRevision(rev) }
+								}
+								gtx.Execute(key.FocusCmd{})
+							}
+						}
+						// Without the keyboard focus, the box shows the ID.
+						if !gtx.Focused(e) && e.Text() != id {
+							e.SetText(id)
+							h.idSelect = true
+						}
+						box := material.Editor(a.th, e, "revision")
+						box.Font, box.Color, box.HintColor, box.SelectionColor = a.mono, colFg, colGutter, colSelected
 						// A click that is not a drag selects the whole ID.
 						// The text handles the pointer itself, so the click
 						// is watched from the area around it.
 						rec := op.Record(gtx.Ops)
-						d := layout.Inset{Left: 16, Right: 8}.Layout(gtx, l.Layout)
+						d := layout.Inset{Left: 16, Right: 8}.Layout(gtx, func(gtx C) D {
+							// The box has room for the IDs of a range.
+							gtx.Constraints.Min.X = int(27*a.cell.advance) + gtx.Dp(8)
+							gtx.Constraints.Max.X = gtx.Constraints.Min.X
+							return layout.Background{}.Layout(gtx, fill(colBg), func(gtx C) D {
+								return layout.Inset{Left: 4, Right: 4, Top: 1, Bottom: 1}.Layout(gtx, box.Layout)
+							})
+						})
 						call := rec.Stop()
 						area := clip.Rect{Max: d.Size}.Push(gtx.Ops)
 						event.Op(gtx.Ops, &h.idTag)
@@ -809,9 +874,15 @@ func (a *App) layoutHistory(gtx C) D {
 							switch {
 							case !ok:
 							case e.Kind == pointer.Press:
-								h.idPress = e.Position
-							case e.Position.Sub(h.idPress) == (f32.Point{}) && h.idText.SelectionLen() == 0:
+								h.idPress, h.idLeave = e.Position, false
+							case e.Position.Sub(h.idPress) == (f32.Point{}) && h.idText.SelectionLen() == 0 && h.idText.Text() == id:
 								h.idSelect = true
+							}
+						}
+						if h.idLeave {
+							h.idLeave = false
+							if gtx.Focused(e) {
+								gtx.Execute(key.FocusCmd{})
 							}
 						}
 						if h.idSelect {

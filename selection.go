@@ -296,7 +296,7 @@ func (a *App) scrollSelection(gtx C, size image.Point) {
 // otherwise the selected code.
 func (a *App) copySelection(gtx C) {
 	text := a.file.selectedText()
-	if text == "" || a.history.idText.Focused() {
+	if text == "" || gtx.Focused(&a.history.idText) {
 		text = a.history.selectedID()
 	}
 	if text != "" {
