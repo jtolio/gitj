@@ -100,6 +100,10 @@ branch keeps only the link to the merge commit that brought it in, so it hangs
 off that merge as a short stub, at any depth of nesting. Branches that are not
 merged keep the line to their fork point.
 
+The graph column is at most 16 lanes wide. Where the rows in view have more
+lanes, a scrollbar below the graph scrolls it sideways, as do shift and the
+wheel. The subjects stay in place.
+
 - Click a commit to select it. A commit is always selected. When a refresh
   finds none of the selected commits, as after the uncommitted changes were
   committed, it selects the top row.

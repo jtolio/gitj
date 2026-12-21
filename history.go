@@ -38,7 +38,7 @@ const batch = 1000
 
 const (
 	laneSpacing unit.Dp = 14
-	maxLanes            = 16 // lanes beyond this are clipped
+	maxLanes            = 16 // lanes of the graph in view at a time
 	authorWidth unit.Dp = 290
 	dateWidth   unit.Dp = 150
 )
@@ -92,6 +92,11 @@ type historyPanel struct {
 	// lanes is the number of lanes that the graph occupies in each row.
 	// The text of a row starts right after its own part of the graph.
 	lanes []int
+	// The graph of a row shows maxLanes lanes. graphScroll is how far it
+	// is scrolled sideways over the others, in pixels, and graphBar is
+	// the scrollbar that scrolls it.
+	graphScroll int
+	graphBar    widget.Scrollbar
 
 	list      widget.List
 	rowHeight int                // height of a list row in pixels, as last laid out
@@ -580,7 +585,7 @@ func (h *historyPanel) arrange() {
 				n = max(n, e.Lane)
 			}
 		}
-		h.lanes[k] = min(n+1, maxLanes)
+		h.lanes[k] = n + 1
 	}
 	// A hidden cursor moves to the merge that hides it.
 	for h.cursor >= 0 && len(h.pos) > 0 && h.pos[h.cursor] < 0 {
@@ -943,45 +948,78 @@ func (a *App) layoutCommits(gtx C, apply *func()) D {
 	if h.hist.Truncated {
 		count++ // the row that loads more commits, or says that they are loading
 	}
-	{
-		{
-			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-			event.Op(gtx.Ops, h)
-			if pos, ok := secondaryPress(gtx, h); ok {
-				if k := rowAt(&h.list, pos.Y, h.rowHeight); k >= 0 && k < len(h.display) {
-					a.focus = panelHistory
-					a.commitMenu(h.display[k])
-				}
-			}
-			defer slowWheel(gtx, &h.list, h.rowHeight)()
-			return material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
-				if k == len(h.display) {
-					inset := layout.Inset{Left: laneSpacing + 18, Top: 4, Bottom: 4}
-					if a.loading {
-						return inset.Layout(gtx, a.label("Loading more commits...", colDim).Layout)
-					}
-					return material.Clickable(gtx, &h.more, func(gtx C) D {
-						return inset.Layout(gtx, a.label(fmt.Sprintf("Load %d more commits", a.limit), colAccent).Layout)
-					})
-				}
-				i := h.display[k]
-				for {
-					click, ok := h.clicks[i].Update(gtx)
-					if !ok {
-						break
-					}
-					extend := click.Modifiers.Contain(key.ModShift)
-					*apply = func() { a.pickCommit(i, extend) }
-				}
-				if h.arrows[i].Clicked(gtx) {
-					*apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
-				}
-				d := a.commitRow(gtx, k)
-				h.rowHeight = d.Size.Y
-				return d
-			})
+	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, h)
+	if pos, ok := secondaryPress(gtx, h); ok {
+		if k := rowAt(&h.list, pos.Y, h.rowHeight); k >= 0 && k < len(h.display) {
+			a.focus = panelHistory
+			a.commitMenu(h.display[k])
 		}
 	}
+	// The graph scrolls sideways as far as the widest row in view. The
+	// list takes vertical scrolling. Horizontal scrolling, which a wheel
+	// sends while shift is held, moves the graph.
+	lanes := 0
+	first := min(h.list.Position.First, len(h.lanes))
+	for _, n := range h.lanes[first:min(first+h.list.Position.Count, len(h.lanes))] {
+		lanes = max(lanes, n)
+	}
+	view := gtx.Dp(laneSpacing * maxLanes)
+	maxScroll := max(gtx.Dp(laneSpacing*unit.Dp(lanes))-view, 0)
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: h, Kinds: pointer.Scroll,
+			ScrollX: pointer.ScrollRange{Min: -h.graphScroll, Max: maxScroll - h.graphScroll}})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(pointer.Event); ok {
+			h.graphScroll += int(e.Scroll.X)
+		}
+	}
+	// The scrollbar lies over the bottom of the graph. It is laid out
+	// before the rows, which then show the position it was dragged to.
+	bar := op.Record(gtx.Ops)
+	barHeight := 0
+	if maxScroll > 0 {
+		gtx := gtx
+		gtx.Constraints.Max.X = view
+		content := float32(maxScroll + view)
+		start := float32(h.graphScroll) / content
+		barHeight = material.Scrollbar(a.th, &h.graphBar).Layout(gtx, layout.Horizontal, start, start+float32(view)/content).Size.Y
+		h.graphScroll += int(h.graphBar.ScrollDistance() * content)
+	}
+	showBar := bar.Stop()
+	h.graphScroll = min(max(h.graphScroll, 0), maxScroll)
+	defer slowWheel(gtx, &h.list, h.rowHeight)()
+	d := material.List(a.th, &h.list).Layout(gtx, count, func(gtx C, k int) D {
+		if k == len(h.display) {
+			inset := layout.Inset{Left: laneSpacing + 18, Top: 4, Bottom: 4}
+			if a.loading {
+				return inset.Layout(gtx, a.label("Loading more commits...", colDim).Layout)
+			}
+			return material.Clickable(gtx, &h.more, func(gtx C) D {
+				return inset.Layout(gtx, a.label(fmt.Sprintf("Load %d more commits", a.limit), colAccent).Layout)
+			})
+		}
+		i := h.display[k]
+		for {
+			click, ok := h.clicks[i].Update(gtx)
+			if !ok {
+				break
+			}
+			extend := click.Modifiers.Contain(key.ModShift)
+			*apply = func() { a.pickCommit(i, extend) }
+		}
+		if h.arrows[i].Clicked(gtx) {
+			*apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
+		}
+		d := a.commitRow(gtx, k)
+		h.rowHeight = d.Size.Y
+		return d
+	})
+	defer op.Offset(image.Pt(0, gtx.Constraints.Max.Y-barHeight)).Push(gtx.Ops).Pop()
+	showBar.Add(gtx.Ops)
+	return d
 }
 
 // wheelRows is the most rows that one event of the scroll wheel moves a
@@ -1036,7 +1074,7 @@ func (a *App) commitRow(gtx C, k int) D {
 	h := &a.history
 	i := h.display[k]
 	c := h.hist.Commits[i]
-	graphWidth := laneSpacing*unit.Dp(h.lanes[k]) + 10
+	graphWidth := laneSpacing*unit.Dp(min(h.lanes[k], maxLanes)) + 10
 	return material.Clickable(gtx, &h.clicks[i], func(gtx C) D {
 		return layout.Background{}.Layout(gtx,
 			func(gtx C) D {
@@ -1053,6 +1091,7 @@ func (a *App) commitRow(gtx C, k int) D {
 					pinnedMark(gtx, size.Y)
 				}
 				defer clip.Rect{Max: image.Pt(gtx.Dp(graphWidth), size.Y)}.Push(gtx.Ops).Pop()
+				defer op.Offset(image.Pt(-h.graphScroll, 0)).Push(gtx.Ops).Pop()
 				drawGraph(gtx, h.rows[k], size.Y)
 				return D{Size: size}
 			},

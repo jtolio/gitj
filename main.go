@@ -683,7 +683,7 @@ Mouse:
   click a result          show its line in the file
   double-click a line     comment on it (merge request)
   click the minimap       scroll to that part of the file
-  shift-wheel             scroll code sideways
+  shift-wheel             scroll code sideways, or a commit graph that is wider than its column
 
 Comment counters in the tree (merge request):
   ●3                      3 threads that wait to be resolved
