@@ -8,8 +8,9 @@ import (
 // Files of one directory are listed so that what defines things comes
 // before what implements them, and tests come last. Files are grouped by
 // subject, the name they share, and ordered within a subject by these
-// ranks.
-const (
+// gitj live test B: line one
+// gitj live test B: line two
+// gitj live test B: line three
 	rankSchema      = iota // schemas and interface definitions
 	rankDeclaration        // declarations, such as headers
 	rankOther              // implementations, configuration and everything else
