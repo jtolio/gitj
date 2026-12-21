@@ -641,6 +641,89 @@ printf 'open again\n' > d/b
 	}
 }
 
+func TestGrepFilesAndChanging(t *testing.T) {
+	dir := script(t, `
+mkdir d
+printf 'Open\n' > d/a
+printf 'shut\n' > b
+commit base
+git checkout -q -b topic
+printf 'open wide\n' > d/c.txt
+commit topic tfile
+git checkout -q main
+commit main
+merge merged topic
+printf 'Open\nmore\n' > d/a
+commit edit
+`)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := r.Log(10, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, c := range []struct {
+		p    Pattern
+		want string
+	}{
+		{Pattern{Text: "open", Fold: true}, "[d/a d/c.txt]"},
+		{Pattern{Text: "open"}, "[d/c.txt]"},
+		{Pattern{Text: "o.en"}, "[]"},
+		{Pattern{Text: "^o.en w", Regexp: true}, "[d/c.txt]"},
+		{Pattern{Text: "^o.EN", Regexp: true, Fold: true}, "[d/a d/c.txt]"},
+		{Pattern{Text: "absent", Fold: true}, "[]"},
+	} {
+		paths, err := r.GrepFiles(ctx, h.Commits[0].Hash, c.p)
+		if got := fmt.Sprint(paths); err != nil || got != c.want {
+			t.Errorf("files with %+v: got %s, %v, want %s", c.p, got, err, c.want)
+		}
+	}
+	var all []Hash
+	for _, c := range h.Commits {
+		all = append(all, c.Hash)
+	}
+	subjects := func(found []Hash) string {
+		is := map[Hash]bool{}
+		for _, h := range found {
+			is[h] = true
+		}
+		var got []string
+		for _, commit := range h.Commits {
+			if is[commit.Hash] {
+				got = append(got, commit.Subject)
+			}
+		}
+		return strings.Join(got, " ")
+	}
+	for _, c := range []struct {
+		p    Pattern
+		want string
+	}{
+		// A merge counts for what its branch brought in. The commit
+		// that added a line below "Open" did not change that line.
+		{Pattern{Text: "open", Fold: true}, "merged topic base"},
+		{Pattern{Text: "open"}, "merged topic"},
+		{Pattern{Text: "o.en", Fold: true}, ""},
+		{Pattern{Text: "o.en$", Regexp: true, Fold: true}, "base"},
+		{Pattern{Text: "(wide|more)$", Regexp: true}, "edit merged topic"},
+	} {
+		found, err := r.ChangingLines(ctx, all, c.p)
+		if got := subjects(found); err != nil || got != c.want {
+			t.Errorf("commits with lines of %+v: got %q, %v, want %q", c.p, got, err, c.want)
+		}
+	}
+	for text, want := range map[string]string{"d/c": "merged topic", "D/C": "", "file": "edit merged topic main base", "": "edit merged topic main base"} {
+		found, err := r.ChangingPaths(ctx, all, func(path string) bool { return strings.Contains(path, text) })
+		if got := subjects(found); err != nil || got != want {
+			t.Errorf("commits with paths of %q: got %q, %v, want %q", text, got, err, want)
+		}
+	}
+}
+
 func TestCheckout(t *testing.T) {
 	dir := script(t, `
 commit one

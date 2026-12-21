@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -63,6 +64,7 @@ type Commit struct {
 	// root commit. It is set even when that parent is not loaded.
 	FirstParent Hash
 	Subject     string
+	Message     string // the whole message, which starts with the subject
 	Author      string
 	Email       string // of the author
 	When        time.Time
@@ -697,6 +699,7 @@ func (w *Walk) Load(n int) (*History, error) {
 		out := &Commit{
 			Hash:        c.Hash,
 			Subject:     subject(c.Message),
+			Message:     c.Message,
 			Author:      c.Author.Name,
 			Email:       c.Author.Email,
 			When:        c.Author.When,
@@ -974,14 +977,10 @@ func (r *Repo) Content(f File) (Content, error) {
 	return Content{Text: string(data)}, nil
 }
 
-// Grep finds the lines of the files of a commit that contain word as a
-// whole word. The result holds the numbers of those lines, counted from
-// 0, by path. After limit lines it stops and reports that there are more.
-func (r *Repo) Grep(ctx context.Context, commit Hash, word string, limit int) (lines map[string][]int, more bool, err error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	rev := commit.String()
-	cmd := exec.CommandContext(ctx, "git", "--git-dir", r.gitDir, "grep", "-n", "-I", "-w", "-F", "-z", "--no-color", "-e", word, rev, "--")
+// git returns a command of Git on the repository. It reads the commits
+// that stand for uncommitted changes as well.
+func (r *Repo) git(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", r.gitDir}, args...)...)
 	// A partial clone would otherwise download every file that it lacks.
 	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	r.mu.Lock()
@@ -990,6 +989,33 @@ func (r *Repo) Grep(ctx context.Context, commit Hash, word string, limit int) (l
 		cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(r.scratch, "objects"))
 	}
 	r.mu.Unlock()
+	return cmd
+}
+
+// finish waits for a command of Git that searches. Finding nothing, which
+// Git reports as exit code 1, is not an error.
+func finish(ctx context.Context, cmd *exec.Cmd, stderr *bytes.Buffer) error {
+	err := cmd.Wait()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0:
+		return nil
+	}
+	return fmt.Errorf("git: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+}
+
+// Grep finds the lines of the files of a commit that contain word as a
+// whole word. The result holds the numbers of those lines, counted from
+// 0, by path. After limit lines it stops and reports that there are more.
+func (r *Repo) Grep(ctx context.Context, commit Hash, word string, limit int) (lines map[string][]int, more bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rev := commit.String()
+	cmd := r.git(ctx, "grep", "-n", "-I", "-w", "-F", "-z", "--no-color", "-e", word, rev, "--")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -1022,17 +1048,113 @@ func (r *Repo) Grep(ctx context.Context, commit Hash, word string, limit int) (l
 			lines[path] = append(lines[path], line-1)
 		}
 	}
-	err = cmd.Wait()
-	var exit *exec.ExitError
-	switch {
-	case more || err == nil:
-		return lines, more, nil
-	case ctx.Err() != nil:
-		return nil, false, ctx.Err()
-	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		return lines, false, nil // git grep found nothing
+	if err := finish(ctx, cmd, &stderr); err != nil && !more {
+		return nil, false, err
 	}
-	return nil, false, fmt.Errorf("git grep: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+	return lines, more, nil
+}
+
+// Pattern is a text to search for. With Fold, the case of letters does
+// not matter. With Regexp, the text is a POSIX extended regular
+// expression, and otherwise it is found as it is.
+type Pattern struct {
+	Text         string
+	Fold, Regexp bool
+}
+
+// output runs a command of Git that searches, with input, and returns
+// what it wrote.
+func output(ctx context.Context, cmd *exec.Cmd, input string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	err := finish(ctx, cmd, &stderr)
+	return stdout.String(), err
+}
+
+// revisions lists commits for the input of git log --stdin.
+func revisions(commits []Hash) string {
+	var b strings.Builder
+	for _, h := range commits {
+		b.WriteString(h.String() + "\n")
+	}
+	return b.String()
+}
+
+// GrepFiles returns the paths of the files of a commit that contain a
+// pattern.
+func (r *Repo) GrepFiles(ctx context.Context, commit Hash, p Pattern) ([]string, error) {
+	rev := commit.String()
+	args := []string{"grep", "-l", "-I", "-z", "--no-color", "-F"}
+	if p.Regexp {
+		args[len(args)-1] = "-E"
+	}
+	if p.Fold {
+		args = append(args, "-i")
+	}
+	out, err := output(ctx, r.git(ctx, append(args, "-e", p.Text, rev, "--")...), "")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for name := range strings.SplitSeq(out, "\x00") {
+		if name != "" {
+			paths = append(paths, strings.TrimPrefix(name, rev+":"))
+		}
+	}
+	return paths, nil
+}
+
+// The searches of the changes of commits take the changes of a merge to
+// be those to its first parent, which are what its branch brought in.
+var logChanges = []string{"log", "--no-walk", "--stdin", "--diff-merges=first-parent"}
+
+// ChangingLines returns those of the commits that added or removed a
+// line with a pattern.
+func (r *Repo) ChangingLines(ctx context.Context, commits []Hash, p Pattern) ([]Hash, error) {
+	args := append(slices.Clone(logChanges), "--format=%H", "--no-patch")
+	if p.Fold {
+		args = append(args, "-i")
+	}
+	if !p.Regexp {
+		p.Text = regexp.QuoteMeta(p.Text)
+	}
+	out, err := output(ctx, r.git(ctx, append(args, "-G"+p.Text)...), revisions(commits))
+	if err != nil {
+		return nil, err
+	}
+	var found []Hash
+	for line := range strings.FieldsSeq(out) {
+		found = append(found, ParseHash(line))
+	}
+	return found, nil
+}
+
+// ChangingPaths returns those of the commits that changed a file whose
+// path matches. A renamed file counts with both of its paths.
+func (r *Repo) ChangingPaths(ctx context.Context, commits []Hash, match func(path string) bool) ([]Hash, error) {
+	// A commit is a line with its hash after a colon, which no path
+	// starts with here, and then a line for each path.
+	args := append([]string{"-c", "core.quotePath=false"}, logChanges...)
+	args = append(args, "--format=:%H", "--name-only", "--no-renames")
+	out, err := output(ctx, r.git(ctx, args...), revisions(commits))
+	if err != nil {
+		return nil, err
+	}
+	var found []Hash
+	var commit string
+	for line := range strings.Lines(out) {
+		line = strings.TrimSuffix(line, "\n")
+		if hash, ok := strings.CutPrefix(line, ":"); ok {
+			commit = hash
+		} else if commit != "" && line != "" && match(line) {
+			found = append(found, ParseHash(commit))
+			commit = ""
+		}
+	}
+	return found, nil
 }
 
 // Checkout returns the directory of the checked out files when they are

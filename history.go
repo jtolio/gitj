@@ -352,6 +352,7 @@ func (a *App) showHistory(hist *repo.History) {
 	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
 		h.list.Position.First = h.pos[top]
 	}
+	a.findCommits()
 }
 
 // goToRevision selects the commit that a revision names, such as a hash,
@@ -373,7 +374,12 @@ func (a *App) goToRevision(rev string) {
 			return
 		}
 	}
-	i := h.rowOf[hash]
+	a.goToCommit(h.rowOf[hash])
+}
+
+// goToCommit selects commit i and shows its row.
+func (a *App) goToCommit(i int) {
+	h := &a.history
 	h.reveal(i)
 	a.focus = panelHistory
 	a.pickCommit(i, false)
@@ -1160,6 +1166,7 @@ func (a *App) commitRow(gtx C, k int) D {
 	i := h.display[k]
 	c := h.hist.Commits[i]
 	graphWidth := laneSpacing*unit.Dp(min(h.lanes[k], maxLanes)) + 10
+	found := a.find.commits[c.Hash] // a commit that the find box found is in bold
 	return material.Clickable(gtx, &h.clicks[i], func(gtx C) D {
 		return layout.Background{}.Layout(gtx,
 			func(gtx C) D {
@@ -1200,7 +1207,7 @@ func (a *App) commitRow(gtx C, k int) D {
 					case c.Uncommitted:
 						col = colDeleted
 					}
-					children = append(children, layout.Flexed(1, a.label(c.Subject, col).Layout))
+					children = append(children, layout.Flexed(1, bold(a.label(c.Subject, col), found).Layout))
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 				}
 				if c.Uncommitted {
@@ -1211,7 +1218,7 @@ func (a *App) commitRow(gtx C, k int) D {
 					func(gtx C) D {
 						// The name, then the address in a dimmer color.
 						return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
-							layout.Rigid(a.label(c.Author, colFg).Layout),
+							layout.Rigid(bold(a.label(c.Author, colFg), found).Layout),
 							layout.Flexed(1, a.label(" <"+c.Email+">", colDim).Layout))
 					},
 					a.label(c.When.Local().Format("2006-01-02 15:04:05"), colDim).Layout)

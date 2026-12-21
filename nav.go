@@ -130,7 +130,7 @@ func (a *App) navigator(old bool) nav.Navigator {
 
 // start begins a search. It returns the context of the search, and a
 // function that applies its result in the frame loop, unless another
-// search or another review has begun since.
+// search of l has begun since.
 func (a *App) start(l *lookup) (context.Context, func(func())) {
 	if l.cancel != nil {
 		l.cancel()
@@ -138,10 +138,10 @@ func (a *App) start(l *lookup) (context.Context, func(func())) {
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
 	l.gen++
-	gen, rev := l.gen, a.rev
+	gen := l.gen
 	return ctx, func(f func()) {
 		a.apply <- func() {
-			if l.gen == gen && a.rev == rev {
+			if l.gen == gen {
 				f()
 			}
 		}

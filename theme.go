@@ -126,6 +126,14 @@ func (a *App) label(s string, c color.NRGBA) material.LabelStyle {
 	return l
 }
 
+// bold returns a label in bold type if on is set.
+func bold(l material.LabelStyle, on bool) material.LabelStyle {
+	if on {
+		l.Font.Weight = font.Bold
+	}
+	return l
+}
+
 // code returns one line of text in the code font.
 func (a *App) code(s string, c color.NRGBA) material.LabelStyle {
 	l := a.label(s, c)

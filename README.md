@@ -252,6 +252,71 @@ A changed file is shown as a diff, side by side or combined.
 Files are colored by language where [chroma](https://github.com/alecthomas/chroma)
 knows it.
 
+## The find box
+
+Ctrl-F or `/` opens the find box below the history, and gives it the
+keyboard. Two buttons beside the text choose where it looks and how it reads
+the text.
+
+| Scope | Finds |
+|---|---|
+| Messages | the commits whose message contains the text |
+| Authors | the commits whose author has the text in their name or address |
+| Changed paths | the commits that changed a file with the text in its path |
+| Changed content | the commits that added or removed a line with the text |
+| Open tree | the files of the newest selected commit that contain the text |
+| Open file | the lines of the open file that the file panel shows |
+
+| Mode | Reads the text |
+|---|---|
+| Case insensitive | as it is, whatever the case of the letters |
+| Case sensitive | as it is |
+| Regex | as a regular expression, in which the case of the letters counts |
+
+The mode applies to every scope.
+
+- The commits that a search finds are in bold in the history. Enter or "Next"
+  selects the next one below the selected commit, and "Previous" the one
+  above. A found commit of a merged branch that is hidden is shown.
+- The files that "Open tree" finds are in bold in the tree, as are the
+  directories around them. They are listed also while the tree shows the
+  changed files only. Enter or "Next" opens the next one at its first line
+  with the text.
+- The file panel marks the text in its lines, and in the strip beside the
+  scrollbar, for "Open file", "Open tree" and "Changed content". For "Open
+  file", Enter or "Next" goes to the next line with it, and after the last
+  one to the first.
+
+"Open file" searches what the panel shows. With "Changes" on, those are the
+changed lines and the lines around them, and the box says how many more lines
+with the text the folds hide. With "All lines" on, it is the whole file. In
+the side-by-side view both sides count.
+
+"Messages", "Authors" and "Open file" search while you type. Git runs the
+other three, so they start with Enter, or with a choice of a scope or a mode:
+
+- "Changed content" is `git log -G`: a commit counts when a line that it
+  added or removed contains the text. That includes a line that it only
+  moved or indented.
+- "Changed paths" reads the paths that each commit changed from `git log`. A
+  renamed file counts with both of its paths.
+- "Open tree" is `git grep`. It searches again when another commit is
+  selected.
+
+For both searches of changes, a merge commit counts for what its branch
+brought in, which is its difference to its first parent. The searches cover
+the commits that the history has loaded, and the ones that it loads later.
+
+Git reads a regular expression as a POSIX extended one, and gitj reads it in
+the [syntax of Go](https://pkg.go.dev/regexp/syntax) for the messages, the
+authors, the paths and the marks in the file panel. Where the two differ,
+as for `\d`, "Changed content" and "Open tree" find other lines than the
+file panel marks.
+
+F3 and shift-F3 go to the next and the previous match from any panel. Escape
+in the box gives the keys back to the panels, and Escape once more closes
+the box and ends the search. Escape in an empty box closes it at once.
+
 ## Finding text and definitions
 
 gitj searches the files of the commit on the side of the diff that a name is
@@ -531,6 +596,7 @@ or a value that it does not know. `gitj -h` prints this list.
 | `internal/repo` | reading history, trees and files with go-git |
 | `internal/graph` | the layout of the commit graph |
 | `internal/diff` | line and word diffs, moved lines, three-way merge |
+| `find.go` | the find box |
 | `nav.go` | the results table, the definitions under the pointer, going back |
 | `lsp.go` | which language server runs for a file, and what it is asked |
 | `internal/nav` | finding text with `git grep` and definitions with tree-sitter |
@@ -626,3 +692,5 @@ GITJ_FLAGS=-all testdata/shot.sh /tmp/demo docs/screenshot.png mousemove 74 408 
 - A language server answers only for the commit whose files are on disk.
 - A search for text lists the first 5000 lines with the word, and a search
   for definitions looks in the files of those lines.
+- The find box does not search the rows of a merge request and its versions,
+  and "Authors" does not search committers.

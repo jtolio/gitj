@@ -112,6 +112,15 @@ type filePanel struct {
 	// result of a search.
 	targetNew          bool
 	targetLo, targetHi int
+
+	// match is the text of the find box, which the lines mark. found
+	// lists the list rows that show it, and foundHidden counts the lines
+	// with it that folds hide. foundAt is the row of found that the last
+	// step went to, or -1.
+	match       matcher
+	found       []int
+	foundHidden int
+	foundAt     int
 }
 
 // vrow is one row of the list. It shows a fold, or the old side of one
@@ -150,7 +159,7 @@ func (a *App) openFile(name string) {
 	*f = filePanel{path: name, title: name, split: f.split, fold: f.fold, wrap: f.wrap,
 		toggle: f.toggle, foldToggle: f.foldToggle, wrapToggle: f.wrapToggle, list: f.list, scrollX: f.scrollX, hbar: f.hbar,
 		rowWidth: f.rowWidth, advance: a.cell.advance, threadRows: a.placedRows,
-		expanded: map[int]bool{}}
+		expanded: map[int]bool{}, match: f.match}
 	if name == "" || a.rev == nil {
 		return
 	}
@@ -266,6 +275,7 @@ func moveChips(rev *review, self int, rows []diff.Row) [2]map[int]*moveChip {
 // rebuild computes the list rows from the diff rows, the view mode and the
 // opened folds.
 func (f *filePanel) rebuild() {
+	defer f.search()
 	f.vrows = f.vrows[:0]
 	f.clicks = map[int]*widget.Clickable{}
 	f.sel = selection{}
@@ -623,7 +633,8 @@ func (f *filePanel) mapColors(v vrow) (old, new color.NRGBA) {
 }
 
 // layoutMinimap draws a narrow overview of the whole file beside the
-// scrollbar: where its changes are, and which part is on screen. In the
+// scrollbar: where its changes and the matches of the find box are, and
+// which part is on screen. In the
 // side-by-side view its left half stands for the old side and its right
 // half for the new side. A click or drag scrolls there.
 func (a *App) layoutMinimap(gtx C) D {
@@ -663,6 +674,10 @@ func (a *App) layoutMinimap(gtx C) D {
 		if r.new.A != 0 {
 			fillRect(gtx, image.Rect(half, y0, size.X-gtx.Dp(2), y1), r.new)
 		}
+	}
+	for _, vi := range f.found {
+		y0, y1 := span(vi, vi+1)
+		fillRect(gtx, image.Rect(0, y0, size.X, y1), colFoundMap)
 	}
 	p := f.list.Position
 	y0, y1 := span(p.First, p.First+p.Count)
@@ -952,7 +967,7 @@ func (a *App) layoutFileBody(gtx C) D {
 			code := func(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Flexed(1, list), layout.Rigid(hbar))
 			}
-			if f.plain {
+			if f.plain && len(f.found) == 0 {
 				return code(gtx)
 			}
 			return layout.Flex{}.Layout(gtx, layout.Flexed(1, code), layout.Rigid(a.layoutMinimap))
@@ -1132,6 +1147,9 @@ func (a *App) drawLine(gtx C, f *filePanel, vi, width int, s lineSpec) {
 		defer op.Offset(image.Pt(codeX-int(first), 0)).Push(gtx.Ops).Pop()
 		for _, m := range s.marks {
 			fillRect(gtx, image.Rect(int(col(m.Start)), 0, int(col(m.End)), h), s.markBg)
+		}
+		for _, m := range f.match.marks(text) {
+			fillRect(gtx, image.Rect(int(col(m.Start)), 0, int(col(m.End)), h), colFound)
 		}
 		if from, to, ok := f.selectedCols(vi, s.side); ok {
 			// The selection counts columns from the start of the row.

@@ -109,6 +109,7 @@ type App struct {
 	tree    treePanel
 	file    filePanel
 	nav     navPanel
+	find    findBar
 	rev     *review
 }
 
@@ -183,6 +184,7 @@ func newApp(w *app.Window, r *repo.Repo, conf forge.Config, limit int, all bool,
 	a.nav.list.Axis = layout.Vertical
 	a.nav.split = component.Resize{Axis: layout.Vertical, Ratio: 0.7}
 	a.tree.userOpen = map[string]bool{}
+	a.find.scope = findFile
 	a.threadOpen = map[string]bool{}
 	if err := a.setView(conf); err != nil {
 		return nil, err
@@ -399,7 +401,9 @@ func computeDiffs(r *repo.Repo, changes []repo.Change, oldContent []*repo.Conten
 func (a *App) setReview(rev *review) {
 	a.rev, a.err = rev, nil
 	a.resetNav()
+	a.tree.found = nil // of the files of the review before
 	a.tree.build(rev, a.mr)
+	a.findInTree()
 	// A review of another selection starts at the commit details. The
 	// open file stays open only when the same selection was read again
 	// and still changes it, or has no changes and still has the file.
@@ -428,7 +432,13 @@ func (a *App) Layout(gtx C) D {
 	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 	a.trackPointer(gtx)
 	d := a.vsplit.Layout(gtx,
-		a.layoutHistory,
+		func(gtx C) D {
+			// The find box, while it is open, is below the history.
+			if !a.find.open {
+				return a.layoutHistory(gtx)
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Flexed(1, a.layoutHistory), layout.Rigid(a.layoutFind))
+		},
 		func(gtx C) D {
 			return a.hsplit.Layout(gtx, a.layoutTree, a.layoutFileColumn, func(gtx C) D {
 				return fill(colHandle)(sized(gtx, image.Pt(gtx.Dp(handleSize), gtx.Constraints.Max.Y)))
@@ -492,11 +502,14 @@ func (a *App) handleKeys(gtx C) {
 	filters := []event.Filter{
 		key.Filter{Name: key.NameTab, Optional: key.ModShift},
 		key.Filter{Name: "C", Required: key.ModShortcut},
+		key.Filter{Name: "F", Required: key.ModShortcut},
 		key.Filter{Optional: key.ModShift},
 	}
-	// Typing goes to the comment box, or to the box of the commit ID while
-	// it has the keyboard. Only these keys are taken.
-	typing := gtx.Focused(&a.history.idText)
+	// Typing goes to the comment box, or to the find box or the box of
+	// the commit ID while one of them has the keyboard. Only these keys
+	// are taken. The find box copies its own text.
+	finding := gtx.Focused(&a.find.editor)
+	typing := finding || gtx.Focused(&a.history.idText)
 	switch {
 	case a.compose != nil:
 		filters = []event.Filter{
@@ -504,10 +517,16 @@ func (a *App) handleKeys(gtx C) {
 			key.Filter{Name: key.NameReturn, Required: key.ModShortcut},
 			key.Filter{Name: key.NameEnter, Required: key.ModShortcut},
 		}
+	case finding:
+		filters = []event.Filter{
+			key.Filter{Name: key.NameEscape},
+			key.Filter{Name: "F", Required: key.ModShortcut},
+		}
 	case typing:
 		filters = []event.Filter{
 			key.Filter{Name: key.NameEscape},
 			key.Filter{Name: "C", Required: key.ModShortcut},
+			key.Filter{Name: "F", Required: key.ModShortcut},
 		}
 	}
 	for {
@@ -522,10 +541,15 @@ func (a *App) handleKeys(gtx C) {
 			a.compose = nil
 		case a.compose != nil:
 			a.submitKey = true
+		case e.Modifiers.Contain(key.ModShortcut) && e.Name == "F":
+			a.openFind()
 		case e.Modifiers.Contain(key.ModShortcut):
 			a.copySelection(gtx)
 		case typing:
-			gtx.Execute(key.FocusCmd{}) // Escape shows the ID again
+			gtx.Execute(key.FocusCmd{}) // Escape gives the keys back to the panels
+			if finding && a.find.match.text == "" {
+				a.closeFind()
+			}
 		default:
 			a.key(e.Name, e.Modifiers.Contain(key.ModShift))
 		}
@@ -594,15 +618,25 @@ func (a *App) key(name key.Name, shift bool) {
 	case key.NameDeleteBackward:
 		a.goBack(shift)
 	case "]":
-		a.nextChangedFile(1)
+		a.nextFile(a.tree.changed, 1)
 	case "[":
-		a.nextChangedFile(-1)
+		a.nextFile(a.tree.changed, -1)
+	case "/":
+		a.openFind()
+	case key.NameF3:
+		if shift {
+			a.findStep(-1)
+		} else {
+			a.findEnter()
+		}
 	case key.NameEscape:
 		switch {
 		case a.nav.open:
 			a.resetResults()
 		case a.file.beside != nil:
 			a.closeBeside()
+		case a.find.open:
+			a.closeFind()
 		case a.history.pinned != nil:
 			a.endCompare()
 		}
@@ -640,29 +674,25 @@ func motion(name key.Name, page int) (delta int, ok bool) {
 	return 0, false
 }
 
-// nextChangedFile opens the changed file after or before the open one,
-// in the order of the tree.
-func (a *App) nextChangedFile(step int) {
-	changed := a.tree.changed
-	if len(changed) == 0 {
-		return
-	}
-	// From a file that is not changed, the keys go to the first or the
-	// last changed file.
+// nextFile opens the file after or before the open one among paths,
+// which are in the order of the tree. It reports whether there was one.
+func (a *App) nextFile(paths []string, step int) bool {
+	// From a file that is not among them, it opens the first or the last.
 	i := -1
 	if step < 0 {
-		i = len(changed)
+		i = len(paths)
 	}
-	for k, path := range changed {
+	for k, path := range paths {
 		if path == a.file.path {
 			i = k
 		}
 	}
-	if i += step; i < 0 || i >= len(changed) {
-		return
+	if i += step; i < 0 || i >= len(paths) {
+		return false
 	}
-	a.openFile(changed[i])
+	a.openFile(paths[i])
 	a.tree.reveal(a.file.path)
+	return true
 }
 
 const keyHelp = `
@@ -694,6 +724,11 @@ Mouse:
   rest on a name          show what a language server says about it, or else the definitions
                           with that name
   click a result          show its line in the file
+  click the find scope    choose where the find box looks: the messages or the authors of the
+                          commits, the paths or the lines that they changed, every file of
+                          the reviewed commit, or the open file
+  click the find mode     choose how it reads the text: as it is, in any case of the letters
+                          or in the case typed, or as a regular expression
   double-click a line     comment on it (merge request)
   click the minimap       scroll to that part of the file
   shift-wheel             scroll code sideways, or a commit graph that is wider than its column
@@ -729,7 +764,12 @@ Keys:
   u                       list the references to that name (language server)
   Backspace               go back to where the last jump came from (shift goes forward)
   Enter                   show the line of the result at the cursor
-  Escape                  close the results or end a comparison
+  ctrl-F, /               open the find box below the history and type in it. The open file,
+                          the messages and the authors are searched while you type. Enter
+                          starts the other searches, and then goes to the next match. Escape
+                          gives the keys back to the panels
+  F3, shift-F3            go to the next or the previous match
+  Escape                  close the results, close the find box or end a comparison
   ?                       show this list, any key or click closes it
 `
 

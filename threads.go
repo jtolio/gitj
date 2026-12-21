@@ -124,6 +124,11 @@ func (a *App) drawTextRow(gtx C, vi, width int, r *textRow) {
 			fillRect(gtx, image.Rect(int(float32(from)*adv), 0, int(float32(to)*adv), h), colTextSelected)
 		}
 	}
+	text := r.String()
+	for _, m := range f.match.marks(text) {
+		from, to := utf8.RuneCountInString(text[:m.Start]), utf8.RuneCountInString(text[:m.End])
+		fillRect(gtx, image.Rect(int(float32(from)*adv), 0, int(float32(to)*adv), h), colFound)
+	}
 	col := 0
 	for j, s := range r.segs {
 		n := utf8.RuneCountInString(s.text)

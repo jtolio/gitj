@@ -33,6 +33,7 @@ type node struct {
 	// merge request for its entry, or below a directory.
 	tally   tally
 	changed bool // a changed file, or a directory that contains one
+	found   bool // a file that the find box found, or a directory that contains one
 	open    bool
 	click   widget.Clickable
 }
@@ -44,8 +45,14 @@ type treePanel struct {
 	changedOnly bool
 	changes     int
 	changed     []string // paths of the changed files, in the order of the tree
+	// found holds the files that the find box found in the tree, which
+	// are shown also among the changed files only. foundPaths lists them
+	// in the order of the tree.
+	found      map[string]bool
+	foundPaths []string
 	// userOpen records directories that the user opened or closed, by
-	// path. Other directories are open when they contain a change.
+	// path. Other directories are open when they contain a change or a
+	// file that was found.
 	userOpen map[string]bool
 
 	toggle    [2]widget.Clickable
@@ -147,31 +154,43 @@ func (t *treePanel) build(rev *review, mr *forge.Review) {
 	}
 	for _, d := range dirs {
 		sortNodes(d.children)
-		d.open = d.changed
-		if open, ok := t.userOpen[d.path]; ok {
-			d.open = open
-		}
 	}
 	sortNodes(root.children)
 	for _, n := range root.children {
 		n.parent = nil
 	}
 	t.roots, t.changes = root.children, len(rev.changes)
-	// The changed files in the order of the tree, for moving through
-	// them with the keys.
-	t.changed = t.changed[:0]
-	var walk func(nodes []*node)
-	walk = func(nodes []*node) {
+	t.mark()
+	t.flatten()
+}
+
+// mark flags the files that were found, opens the directories that hold
+// one or a change, and lists the changed and the found files in the order
+// of the tree, for moving through them with the keys.
+func (t *treePanel) mark() {
+	t.changed, t.foundPaths = t.changed[:0], t.foundPaths[:0]
+	var walk func(nodes []*node) (found bool)
+	walk = func(nodes []*node) (found bool) {
 		for _, n := range nodes {
-			if n.dir {
-				walk(n.children)
-			} else if n.status != 0 {
+			n.found = t.found[n.path]
+			switch {
+			case n.dir:
+				n.found = walk(n.children)
+				n.open = n.changed || n.found
+				if open, ok := t.userOpen[n.path]; ok {
+					n.open = open
+				}
+			case n.found:
+				t.foundPaths = append(t.foundPaths, n.path)
+			}
+			if !n.dir && n.status != 0 {
 				t.changed = append(t.changed, n.path)
 			}
+			found = found || n.found
 		}
+		return found
 	}
 	walk(t.roots)
-	t.flatten()
 }
 
 func dirOf(path string) string {
@@ -200,7 +219,7 @@ func (t *treePanel) flatten() {
 	var walk func(nodes []*node)
 	walk = func(nodes []*node) {
 		for _, n := range nodes {
-			if t.changedOnly && !n.changed && n.path != infoPath {
+			if t.changedOnly && !n.changed && !n.found && n.path != infoPath {
 				continue
 			}
 			t.visible = append(t.visible, n)
@@ -376,7 +395,7 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 		col = rgb(statusColors[n.status])
 	case n.changed:
 		col = colModified
-	case n.dir:
+	case n.dir, n.found:
 		col = colFg
 	}
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -396,7 +415,7 @@ func (a *App) treeRow(gtx C, i int, n *node) D {
 				return layout.Inset{Left: unit.Dp(6 + 14*n.depth), Right: 14, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D { return arrow(gtx, n.dir, n.open) }),
-						layout.Flexed(1, a.label(n.name, col).Layout),
+						layout.Flexed(1, bold(a.label(n.name, col), n.found).Layout),
 						layout.Rigid(func(gtx C) D { return a.tallyCounters(gtx, n.tally) }),
 						layout.Rigid(a.code(string(rune(max(n.status, ' '))), col).Layout),
 					)
