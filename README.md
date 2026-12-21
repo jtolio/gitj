@@ -114,7 +114,8 @@ wheel. The subjects stay in place.
   commits selects this text, as a click on it does, and ctrl-C or "Copy" then
   copies the hashes in full. A drag selects a part.
 - The hash is in a box to type in. Type a revision over it, such as a hash, a
-  branch, a tag or `HEAD~2`, and press Enter to select its commit. If the
+  branch, a tag or `HEAD~2`, and press Enter to select its commit. A "Go to"
+  button takes the place of "Copy" while the box holds typed text. If the
   history does not show the commit, gitj adds it with the commits that it
   leads to, and opens the merged branches that hide it. While the box has the
   keyboard, the keys type into it. Escape, or a click elsewhere, shows the

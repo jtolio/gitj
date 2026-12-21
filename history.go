@@ -117,6 +117,7 @@ type historyPanel struct {
 	idPress f32.Point
 	idLeave bool
 	copyID  widget.Clickable // the button that copies the commit ID
+	goID    widget.Clickable // the button that goes to a typed revision, in place of copyID
 	copied  time.Time        // when the commit ID was last copied
 	// refresh and submit are the buttons that act on the merge request.
 	refresh, submit, approve widget.Clickable
@@ -827,19 +828,24 @@ func (a *App) layoutHistory(gtx C) D {
 						// without the keyboard focus.
 						e := &h.idText
 						e.SingleLine, e.Submit, e.PaintSelectionWhenUnfocused = true, true, true
+						// Enter and the "Go to" button go to the revision
+						// that was typed, and give the keys back to the
+						// panels.
+						submit := h.goID.Clicked(gtx)
 						for {
 							ev, ok := e.Update(gtx)
 							if !ok {
 								break
 							}
-							// Enter goes to the revision that was typed,
-							// and gives the keys back to the panels.
-							if s, ok := ev.(widget.SubmitEvent); ok {
-								if rev := strings.TrimSpace(s.Text); rev != "" && rev != id {
-									apply = func() { a.goToRevision(rev) }
-								}
-								gtx.Execute(key.FocusCmd{})
+							if _, ok := ev.(widget.SubmitEvent); ok {
+								submit = true
 							}
+						}
+						if submit {
+							if rev := strings.TrimSpace(e.Text()); rev != "" && rev != id {
+								apply = func() { a.goToRevision(rev) }
+							}
+							gtx.Execute(key.FocusCmd{})
 						}
 						// Without the keyboard focus, the box shows the ID.
 						if !gtx.Focused(e) && e.Text() != id {
@@ -881,7 +887,7 @@ func (a *App) layoutHistory(gtx C) D {
 						}
 						if h.idLeave {
 							h.idLeave = false
-							if gtx.Focused(e) {
+							if gtx.Focused(e) && !h.goID.Pressed() {
 								gtx.Execute(key.FocusCmd{})
 							}
 						}
@@ -902,6 +908,11 @@ func (a *App) layoutHistory(gtx C) D {
 					layout.Rigid(func(gtx C) D {
 						if h.pinned != nil {
 							return D{}
+						}
+						// While the box holds a typed revision, the button
+						// goes to it.
+						if rev := strings.TrimSpace(h.idText.Text()); rev != "" && rev != id {
+							return a.button(gtx, &h.goID, "Go to", true)
 						}
 						return a.button(gtx, &h.copyID, copyLabel, false)
 					}),

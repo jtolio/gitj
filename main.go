@@ -671,8 +671,9 @@ Mouse:
   shift-click a commit    select the commits between it and the last clicked one
   click the hash          select all of it, or drag to select a part, then ctrl-C copies.
                           Selecting a commit selects its hash too
-  type over the hash      a revision, such as a hash, a branch or HEAD~2. Enter selects its
-                          commit, and adds its history if it is not shown. Escape cancels
+  type over the hash      a revision, such as a hash, a branch or HEAD~2. Enter or "Go to"
+                          selects its commit, and adds its history if it is not shown.
+                          Escape cancels
   click "Copy"            copy the full hash (a range copies as from..to)
   click a move arrow      side by side, show the file at the other end of the move over the
                           other side, with the line beside its other end. Escape closes it.
