@@ -161,7 +161,7 @@ func origin(mr *forge.Review, t *forge.Thread) (text string, version int, commit
 	for i := len(mr.Versions) - 1; i >= 0; i-- {
 		if mr.Versions[i].Head == an.Head {
 			if i == len(mr.Versions)-1 {
-				return "the whole merge request", i, ""
+				return "the whole " + mr.Kind, i, ""
 			}
 			return fmt.Sprintf("version %d", i+1), i, ""
 		}

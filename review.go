@@ -222,7 +222,7 @@ func (rev *review) title(mr *forge.Review) string {
 	case rev.compared != "":
 		return "Comparing " + rev.compared
 	case rev.scope == scopeReview:
-		return "Merge request " + mr.ID
+		return strings.ToUpper(mr.Kind[:1]) + mr.Kind[1:] + " " + mr.ID
 	case rev.scope == scopeVersion:
 		return fmt.Sprintf("%s version %d", mr.ID, rev.version+1)
 	}

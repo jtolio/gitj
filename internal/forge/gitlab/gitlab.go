@@ -57,7 +57,7 @@ func open(req forge.Request) (forge.Forge, error) {
 		base, c.project, c.iid = m[1], m[2], m[3]
 		host = strings.SplitN(base, "//", 2)[1]
 		for _, r := range req.Remotes {
-			if _, path := splitRemote(r.URL); path == c.project {
+			if _, path := forge.SplitRemote(r.URL); path == c.project {
 				c.remote = r.Name
 			}
 		}
@@ -69,7 +69,7 @@ func open(req forge.Request) (forge.Forge, error) {
 		for _, r := range req.Remotes {
 			if r.Name == "origin" || len(req.Remotes) == 1 {
 				c.remote = r.Name
-				host, c.project = splitRemote(r.URL)
+				host, c.project = forge.SplitRemote(r.URL)
 			}
 		}
 		if host == "" {
@@ -94,17 +94,6 @@ func open(req forge.Request) (forge.Forge, error) {
 		return nil, fmt.Errorf("no access token for %s: set GITLAB_TOKEN, or add this to ~/.config/gitj/gitj.conf or to .gitj.conf in the repository:\n\n[gitlab %q]\n\ttoken = ...", host, host)
 	}
 	return c, nil
-}
-
-// splitRemote returns the host and the project path of a remote URL, in
-// either the URL form or the form user@host:path.
-func splitRemote(remote string) (host, path string) {
-	if u, err := url.Parse(remote); err == nil && u.Host != "" {
-		host, path = u.Hostname(), u.Path
-	} else if at := strings.IndexByte(remote, '@'); at >= 0 {
-		host, path, _ = strings.Cut(remote[at+1:], ":")
-	}
-	return host, strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 }
 
 // call makes one API request. A path that starts with / is relative to
@@ -316,7 +305,7 @@ func (c *client) Review(ctx context.Context) (*forge.Review, error) {
 	}
 
 	r := &forge.Review{
-		ID: "!" + c.iid, Title: mr.Title, Description: mr.Description, State: mr.State, URL: mr.URL,
+		Kind: "merge request", ID: "!" + c.iid, Title: mr.Title, Description: mr.Description, State: mr.State, URL: mr.URL,
 		Author: mr.Author.user(), Source: mr.SourceBranch, Target: mr.TargetBranch,
 		Base: c.refs.Base, Head: c.refs.Head,
 		Remote: c.remote, FetchRef: "refs/merge-requests/" + c.iid + "/head",
@@ -505,9 +494,11 @@ func (c *client) Resolve(ctx context.Context, thread *forge.Thread, resolved boo
 	return err
 }
 
-func (c *client) Submit(ctx context.Context) error {
-	_, err := c.call(ctx, "POST", "draft_notes/bulk_publish", nil, nil)
-	return err
+func (c *client) Submit(ctx context.Context, approve bool) error {
+	if _, err := c.call(ctx, "POST", "draft_notes/bulk_publish", nil, nil); err != nil || !approve {
+		return err
+	}
+	return c.Approve(ctx, true)
 }
 
 func (c *client) Approve(ctx context.Context, approve bool) error {

@@ -9,8 +9,8 @@ at once:
 
 ![gitj showing a merge commit: the commit graph above, the changed files at the left, and a side-by-side diff with edited and moved lines](docs/screenshot.png)
 
-It can also open a GitLab merge request, show its comment threads beside the
-code, and write comments back.
+It can also open a GitLab merge request or a GitHub pull request, show its
+comment threads beside the code, and write comments back.
 
 gitj is written in Go with [Gio](https://gioui.org) for the interface and
 [go-git](https://github.com/go-git/go-git) for reading repositories.
@@ -49,10 +49,11 @@ its icon and put gitj in the application menu. `./install.sh /usr/local`
 installs below another prefix, and `./install.sh --uninstall` removes the
 files again.
 
-To build without the GitLab backend:
+To build without the GitLab or the GitHub backend, name the tag
+`gitlab_disabled`, `github_disabled`, or both:
 
 ```
-go build -tags gitlab_disabled -o gitj .
+go build -tags gitlab_disabled,github_disabled -o gitj .
 ```
 
 ## Use
@@ -71,11 +72,11 @@ Flags come before the other arguments.
 | `gitj origin/main fork/topic topic` | the history of all three, with the first one selected |
 | `gitj -all` | every branch and tag, not only HEAD and the mainline |
 | `gitj -n 5000` | 5000 commits instead of 50000 |
-| `gitj -mr 123` | merge request 123 of the `origin` remote |
+| `gitj -mr 123` | merge request or pull request 123 of the `origin` remote |
 
 An argument that names a directory is the repository. Any other argument is a
-revision, or a merge request if it is a URL, starts with `!`, or is a number
-that is not a commit. The history starts at the first revision, whose
+revision, or a merge request if it is a URL, starts with `!` or `#`, or is a
+number that is not a commit. The history starts at the first revision, whose
 first-parent chain is the mainline. Each further revision adds its history.
 
 A merge request given as a URL needs no repository. Where the current directory
@@ -359,7 +360,13 @@ that gitj shows and the lines that the server reads can differ.
 ## Merge requests
 
 With a merge request, gitj loads it from GitLab, fetches its commits with
-`git fetch`, and starts the history at its head.
+`git fetch`, and starts the history at its head. A pull request of GitHub
+works the same way, and this file calls both a merge request.
+
+A URL names the service. A number is a pull request of GitHub if the remote
+is on `github.com`, or on a host that has a `github` section in a config file.
+Otherwise it is a merge request of GitLab. `!123` is always GitLab and `#123`
+always GitHub. A shell needs the quotes in `gitj '#123'`.
 
 ### Access token
 
@@ -377,6 +384,35 @@ it:
 
 A `url` setting in the same section replaces `https://gitlab.example.com` as
 the address of the API.
+
+For GitHub, gitj needs a personal access token. A fine-grained token needs two
+repository permissions on the repository of the pull request:
+
+| Permission | Access | What gitj uses it for |
+|---|---|---|
+| Pull requests | Read and write | reading the pull request, its reviews and its comments, and writing comments, reviews and approvals |
+| Contents | Read-only | asking GitHub for the commit where the pull request branched off |
+
+GitHub adds the Metadata permission by itself. With read-only access to pull
+requests, gitj shows a pull request but cannot comment. A classic token needs
+the `repo` scope, or `public_repo` if the repository is public. gitj does not
+use the token for `git fetch`, which runs with your own Git credentials.
+
+gitj was tested with a token that had every permission on its repository, so
+the table follows the permissions that GitHub names for each call and has not
+been tried with a token that has only those two.
+
+gitj reads the token from the `GITHUB_TOKEN` environment variable or from the
+same files:
+
+```
+[github "github.com"]
+    token = ghp_...
+```
+
+A section for another host makes gitj treat that host as a GitHub Enterprise
+server, with its API at `https://github.example.com/api/v3`. A `url` setting
+replaces that address, or `https://api.github.com`.
 
 Keep the file out of version control. This repository's `.gitignore` lists it.
 
@@ -416,7 +452,8 @@ Tree rows count the comments on them:
   several lines first to comment on all of them.
 - "Add to review" saves the comment as a draft that only you can see. "Post
   now" publishes it at once.
-- "Submit review" in the header publishes all drafts, after asking.
+- "Submit review" in the header publishes all drafts, after asking. It can
+  approve the merge request with them.
 - A thread has links to reply, to resolve or reopen it, and to edit or delete
   your own comments.
 - "Approve" in the header approves the merge request, after asking. Once you
@@ -426,6 +463,27 @@ Tree rows count the comments on them:
 
 New comments go on the current version of the merge request, or on one of its
 commits when that commit alone is selected. That is what GitLab accepts.
+
+### GitHub
+
+GitHub differs from GitLab in these ways, and gitj offers only what GitHub
+has:
+
+- GitHub records no versions. gitj shows the head before each force push as
+  an earlier version.
+- The drafts are the comments of your pending review, which the GitHub website
+  shows too.
+- GitHub publishes the comments of a review together. While you have drafts, a
+  comment on a line and a reply have no "Post now", and "Approve" opens the
+  choice that "Submit review" does.
+- A comment on no line has no "Add to review", and it takes no reply. GitHub
+  shows the summary of someone's review as such a comment. It can be edited
+  but not deleted.
+- A comment goes on the diff of the whole pull request. A single commit takes
+  none. GitHub also refuses a line that its own diff does not show, which is
+  any line further than three lines from a change.
+- Taking an approval back dismisses your review, which needs write access to
+  the repository.
 
 ## Config file
 
@@ -468,12 +526,14 @@ or a value that it does not know. `gitj -h` prints this list.
 | `internal/lsp` | the client of a language server |
 | `internal/forge` | what a forge backend provides, and the config file |
 | `internal/forge/gitlab` | the GitLab backend |
+| `internal/forge/github` | the GitHub backend |
 | `desktop`, `install.sh` | the desktop entry, the icon, and the script that installs them |
 | `docs` | the screenshot in this file |
 | `mockups` | the comparison of Gio, egui and GPUI that led to Gio |
 
 A forge backend implements the `Forge` interface in `internal/forge` and
-registers itself. To add one, write a package like `internal/forge/gitlab` and
+registers itself. It says what its service calls a review, and which ways to
+comment the service lacks, so that gitj does not offer them. To add one, write a package like `internal/forge/gitlab` and
 import it from a file like `forge_gitlab.go`.
 
 ## Tests
@@ -522,6 +582,15 @@ It writes drafts only, which nobody else can see, and deletes them. With
 `GITJ_LIVE_PUBLISH=1` it also publishes comments, replies to them, resolves
 them and deletes them. Other people can see those while the test runs.
 
+The GitHub backend has the same test, for a pull request that adds two lines
+in a row and removes one, on which you have no drafts:
+
+```
+GITHUB_TOKEN=...
+GITJ_LIVE_PR=https://github.com/owner/project/pull/123
+GITJ_LIVE_REMOTE=git@github.com:owner/project.git
+```
+
 `testdata/demo-repo.sh` creates a small repository with merged branches, edits
 and moved code. `testdata/shot.sh` and `testdata/shot-wayland.sh` run gitj
 under a virtual X11 or Wayland display and save a screenshot. The screenshot
@@ -535,7 +604,10 @@ GITJ_FLAGS=-all testdata/shot.sh /tmp/demo docs/screenshot.png mousemove 74 408 
 ## Limits
 
 - Comment text is shown as plain text. Markdown is not rendered.
-- GitLab is the only forge backend.
+- GitLab and GitHub are the only forge backends.
+- On GitHub, approving, approving with a submitted review, and taking an
+  approval back have not run against GitHub itself, because GitHub lets nobody
+  approve their own pull request and the test used one account.
 - A file whose diff GitLab reports as too large cannot take comments.
 - A file larger than 4 MB, or a binary file, is not shown.
 - Without a language server, definitions outside of the repository, such as

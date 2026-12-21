@@ -280,7 +280,7 @@ func (a *App) startReview() {
 		}
 		if len(h.sel) == 1 && a.mr != nil {
 			rev.scope, rev.commit = scopeCommit, rev.to.String()
-			rev.commentable = h.inMR[h.sel[0]]
+			rev.commentable = h.inMR[h.sel[0]] && !a.mr.Limits.WholeOnly
 		}
 	}
 	if h.version >= 0 {
@@ -722,7 +722,7 @@ Keys:
 
 func main() {
 	limit := flag.Int("n", 50000, "number of commits to load")
-	mrFlag := flag.String("mr", "", "merge request to review, as a number or a URL")
+	mrFlag := flag.String("mr", "", "merge request or pull request to review, as a number or a URL")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
 		fmt.Fprint(flag.CommandLine.Output(), `usage: gitj [flags] [repository path] [revision or merge request]...
@@ -733,11 +733,13 @@ such as a hash, a branch name or HEAD~10, the history starts at that commit
 and the commit is selected. Further revisions add their history, as in
 "gitj origin/main fork/topic topic".
 
-With a merge request, gitj fetches it and shows its commits, its
-description and its comment threads, and comments can be written. A merge
-request is given with -mr, as a URL, as !123, or as a number that is not
-a commit. The access token comes from the GITLAB_TOKEN environment
-variable or from a config file.
+With a merge request of GitLab or a pull request of GitHub, gitj fetches
+it and shows its commits, its description and its comment threads, and
+comments can be written. It is given with -mr, as a URL, as !123 or
+'#123', or as a number that is not a commit. A number is a pull request
+if the remote is on github.com or on a host with a github section in a
+config file. The access token comes from the GITLAB_TOKEN or the
+GITHUB_TOKEN environment variable or from a config file.
 
 A merge request given as a URL needs no repository. Outside of one, gitj
 fetches the commits of the merge request into a temporary repository and
@@ -756,6 +758,11 @@ Config files:
   [gitlab "gitlab.example.com"]
     token       the access token for that host
     url         the address of its API, instead of https://gitlab.example.com
+
+  [github "github.com"]
+    token       the access token for that host
+    url         the address of its API, instead of https://api.github.com, or
+                of https://github.example.com/api/v3 for another host
 
   [view]
     Each setting is the side that a switch in a panel header starts on,
@@ -802,7 +809,7 @@ Config files:
 		exit(1)
 	}
 	// A merge request is named by the flag, by a URL, by a number after
-	// !, or by a number that is not a commit. takeRef makes the first
+	// ! or #, or by a number that is not a commit. takeRef makes the first
 	// argument that is one the merge request.
 	ref := *mrFlag
 	takeRef := func(is func(arg string) bool) {
@@ -839,7 +846,7 @@ Config files:
 	}()
 	takeRef(func(arg string) bool {
 		digits := strings.Trim(arg, "0123456789") == ""
-		return strings.HasPrefix(arg, "!") || digits && !r.Resolves(arg)
+		return strings.HasPrefix(arg, "!") || strings.HasPrefix(arg, "#") || digits && !r.Resolves(arg)
 	})
 	for _, arg := range revs {
 		if !r.Resolves(arg) {
@@ -857,7 +864,7 @@ Config files:
 		mr *forge.Review
 	)
 	if ref != "" {
-		fmt.Fprintf(os.Stderr, "gitj: loading merge request %s\n", ref)
+		fmt.Fprintf(os.Stderr, "gitj: loading %s\n", ref)
 		if f, mr, err = openReview(r, conf, ref, temp != ""); err != nil {
 			fail(err)
 		}

@@ -1143,7 +1143,7 @@ func (a *App) versionRow(gtx C, v int) D {
 							return h.versionsArrow.Layout(gtx, func(gtx C) D { return arrow(gtx, true, !h.versionsHidden) })
 						}))
 					}
-					children = append(children, chip("merge request "+mr.ID, repo.RefForge), chip(mr.State, repo.RefBranch))
+					children = append(children, chip(mr.Kind+" "+mr.ID, repo.RefForge), chip(mr.State, repo.RefBranch))
 					if len(mr.Versions) > 1 {
 						children = append(children, chip(fmt.Sprintf("version %d", v+1), repo.RefTag))
 					}

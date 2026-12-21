@@ -317,7 +317,7 @@ func (a *App) infoRows(cols int) []*textRow {
 	}
 	if a.rev.scope == scopeReview {
 		mr := a.mr
-		add(seg("merge request "+mr.ID, colForge), seg("  "+mr.State, colAdded))
+		add(seg(mr.Kind+" "+mr.ID, colForge), seg("  "+mr.State, colAdded))
 		for _, line := range wrap(mr.Title, cols) {
 			add(seg(line, rgb(0xffffff)))
 		}
@@ -501,16 +501,33 @@ func (a *App) openComposer(title, text string, labels []string, submit func(body
 	a.focus = panelFile
 }
 
+// postComment opens the composer for a new comment, with a button for each
+// way to post it that the forge has: as a draft, or at once. general says
+// that the comment is on no line.
+func (a *App) postComment(title, doing string, general bool, post func(ctx context.Context, body string, draft bool) error) {
+	var labels []string
+	var drafts []bool
+	if lim := a.mr.Limits; !general || !lim.NoGeneralDrafts {
+		labels, drafts = append(labels, "Add to review"), append(drafts, true)
+	}
+	if lim := a.mr.Limits; general || !lim.DraftsTogether || a.mr.Drafts() == 0 {
+		labels, drafts = append(labels, "Post now"), append(drafts, false)
+	}
+	a.openComposer(title, "", labels, func(body string, button int) {
+		a.forgeDo(doing, func(ctx context.Context) error { return post(ctx, body, drafts[button]) })
+	})
+}
+
 // commentOn opens the composer for a new thread.
 func (a *App) commentOn(t forge.Target, title string) {
-	a.openComposer(title, "", []string{"Add to review", "Post now"}, func(body string, button int) {
-		a.forgeDo("Posting comment", func(ctx context.Context) error { return a.forge.Comment(ctx, t, body, button == 0) })
+	a.postComment(title, "Posting comment", t.OldPath == "" && t.NewPath == "", func(ctx context.Context, body string, draft bool) error {
+		return a.forge.Comment(ctx, t, body, draft)
 	})
 }
 
 func (a *App) replyTo(t *forge.Thread) {
-	a.openComposer("Reply to "+t.Notes[0].Author.Name, "", []string{"Add to review", "Post now"}, func(body string, button int) {
-		a.forgeDo("Posting reply", func(ctx context.Context) error { return a.forge.Reply(ctx, t, body, button == 0) })
+	a.postComment("Reply to "+t.Notes[0].Author.Name, "Posting reply", false, func(ctx context.Context, body string, draft bool) error {
+		return a.forge.Reply(ctx, t, body, draft)
 	})
 }
 
@@ -530,6 +547,10 @@ func (a *App) deleteNote(t *forge.Thread, n *forge.Note) {
 // act on it.
 func (a *App) toggleApproval() {
 	approve := !a.mr.Approved
+	if approve && a.mr.Limits.DraftsTogether && a.mr.Drafts() > 0 {
+		a.submitReview()
+		return
+	}
 	label, doing := "Approve "+a.mr.ID, "Approving"
 	if !approve {
 		label, doing = "Take back my approval of "+a.mr.ID, "Taking back the approval"
@@ -543,7 +564,8 @@ func (a *App) toggleApproval() {
 }
 
 // submitReview asks before it publishes the drafts, because others are
-// notified of them and they cannot be taken back.
+// notified of them and they cannot be taken back. The drafts can be
+// published with an approval.
 func (a *App) submitReview() {
 	n := a.mr.Drafts()
 	if n == 0 {
@@ -553,10 +575,16 @@ func (a *App) submitReview() {
 	if n == 1 {
 		label = "Publish 1 draft comment"
 	}
-	a.openMenu(
-		menuItem{label, func(C) { a.forgeDo("Submitting review", a.forge.Submit) }},
-		menuItem{"Cancel", func(C) {}},
-	)
+	submit := func(approve bool) func(C) {
+		return func(C) {
+			a.forgeDo("Submitting review", func(ctx context.Context) error { return a.forge.Submit(ctx, approve) })
+		}
+	}
+	items := []menuItem{{label, submit(false)}}
+	if !a.mr.Approved {
+		items = append(items, menuItem{label + " and approve " + a.mr.ID, submit(true)})
+	}
+	a.openMenu(append(items, menuItem{"Cancel", func(C) {}})...)
 }
 
 // layoutComposer draws the comment box below the file.

@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -23,10 +25,21 @@ type Remote struct {
 	Name, URL string
 }
 
+// SplitRemote returns the host and the project path of a remote URL, in
+// either the URL form or the form user@host:path.
+func SplitRemote(remote string) (host, path string) {
+	if u, err := url.Parse(remote); err == nil && u.Host != "" {
+		host, path = u.Hostname(), u.Path
+	} else if at := strings.IndexByte(remote, '@'); at >= 0 {
+		host, path, _ = strings.Cut(remote[at+1:], ":")
+	}
+	return host, strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+}
+
 // Request names a review to open.
 type Request struct {
 	// Ref is the reference as the user gave it: a number, a number with
-	// the notation of the service such as !123, or a URL.
+	// the notation of the service such as !123 or #123, or a URL.
 	Ref     string
 	Remotes []Remote
 	Config  Config
@@ -79,6 +92,8 @@ type User struct {
 
 // Review is a merge request, pull request or change.
 type Review struct {
+	// Kind is what the service calls a review, such as "merge request".
+	Kind               string
 	ID                 string // as the service writes it, such as !123
 	Title, Description string
 	State              string
@@ -105,6 +120,24 @@ type Review struct {
 	Approved  bool // by Me
 
 	Threads []*Thread
+
+	// Limits says which ways to comment the service lacks, so that they
+	// are not offered.
+	Limits Limits
+}
+
+// Limits are the ways to comment that a service does not have.
+type Limits struct {
+	// WholeOnly says that a thread starts on the diff of the whole
+	// review only, not on the diff of one of its commits.
+	WholeOnly bool
+	// NoGeneralDrafts says that a comment on no line cannot be a draft.
+	NoGeneralDrafts bool
+	// DraftsTogether says that a user with drafts cannot publish a
+	// comment on a line or a reply on its own. It can only be one more
+	// draft. The service also cannot approve apart from the drafts, only
+	// as it publishes them.
+	DraftsTogether bool
 }
 
 // Version is the state of a review after one push.
@@ -128,7 +161,8 @@ func (r *Review) Drafts() int {
 
 // Thread is a comment and the replies to it.
 type Thread struct {
-	// ID is empty for a thread that so far consists of one draft.
+	// ID is empty for a thread that takes no reply, such as one that so
+	// far consists of one draft.
 	ID string
 	// Anchor is where the thread is attached, or nil for a general
 	// comment on the review.
@@ -192,7 +226,8 @@ type Forge interface {
 	Edit(ctx context.Context, thread *Thread, note *Note, body string) error
 	Delete(ctx context.Context, thread *Thread, note *Note) error
 	Resolve(ctx context.Context, thread *Thread, resolved bool) error
-	// Submit publishes every draft of the current user.
-	Submit(ctx context.Context) error
+	// Submit publishes every draft of the current user, and with approve
+	// also approves the review.
+	Submit(ctx context.Context, approve bool) error
 	Approve(ctx context.Context, approve bool) error
 }

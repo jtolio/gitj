@@ -4,3 +4,4 @@
 /mockups/*/target/
 /test-repo-*
 /.gitj.conf
+/github-token

@@ -34,7 +34,7 @@ func TestNative(t *testing.T) {
 		return &forge.Thread{Anchor: &forge.Anchor{Commit: commit, Head: head, NewPath: "a.go", NewLine: 3}}
 	}
 	current, earlier, onCommit := onLine("", "head"), onLine("", "old-head"), onLine("c1", "c1")
-	mr := &forge.Review{Head: "head", Versions: []forge.Version{{Head: "old-head"}, {Head: "head"}}}
+	mr := &forge.Review{Kind: "merge request", Head: "head", Versions: []forge.Version{{Head: "old-head"}, {Head: "head"}}}
 	tests := []struct {
 		rev  review
 		want []*forge.Thread
