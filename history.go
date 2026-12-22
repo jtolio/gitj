@@ -858,6 +858,12 @@ func (a *App) layoutHistory(gtx C) D {
 							e.SetText(id)
 							h.idSelect = true
 						}
+						// The whole ID is selected before the box is drawn,
+						// so that no frame shows it without its selection.
+						if h.idSelect {
+							h.idSelect = false
+							e.SetCaret(0, utf8.RuneCountInString(id))
+						}
 						box := material.Editor(a.th, e, "revision")
 						box.Font, box.Color, box.HintColor, box.SelectionColor = a.mono, colFg, colGutter, colSelected
 						// A click that is not a drag selects the whole ID.
@@ -891,7 +897,10 @@ func (a *App) layoutHistory(gtx C) D {
 							case e.Kind == pointer.Press:
 								h.idPress, h.idLeave = e.Position, false
 							case e.Position.Sub(h.idPress) == (f32.Point{}) && h.idText.SelectionLen() == 0 && h.idText.Text() == id:
+								// The box is drawn already, so the next
+								// frame selects the ID.
 								h.idSelect = true
+								gtx.Execute(op.InvalidateCmd{})
 							}
 						}
 						if h.idLeave {
@@ -899,11 +908,6 @@ func (a *App) layoutHistory(gtx C) D {
 							if gtx.Focused(e) && !h.goID.Pressed() {
 								gtx.Execute(key.FocusCmd{})
 							}
-						}
-						if h.idSelect {
-							h.idSelect = false
-							h.idText.SetCaret(0, utf8.RuneCountInString(id))
-							gtx.Execute(op.InvalidateCmd{})
 						}
 						// Text selected in the ID is offered for a paste
 						// with the middle button. The selection is read
