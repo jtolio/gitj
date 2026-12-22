@@ -24,6 +24,32 @@ func TestConfigPaths(t *testing.T) {
 	}
 }
 
+func TestHistoryLimit(t *testing.T) {
+	commits := forge.Config{"history": {"commits": "200"}}
+	for _, test := range []struct {
+		conf forge.Config
+		flag int
+		want int
+	}{
+		{forge.Config{}, 0, defaultLimit},
+		{commits, 0, 200},
+		{commits, 30, 30},
+		{forge.Config{}, 30, 30},
+	} {
+		if got, err := historyLimit(test.conf, test.flag); err != nil || got != test.want {
+			t.Errorf("%v with -n %d: got %d and %v, want %d", test.conf, test.flag, got, err, test.want)
+		}
+	}
+	for _, history := range []map[string]string{{"commits": "many"}, {"commits": "0"}, {"comits": "200"}} {
+		if _, err := historyLimit(forge.Config{"history": history}, 0); err == nil {
+			t.Errorf("%v: no error", history)
+		}
+	}
+	if _, err := historyLimit(forge.Config{}, -1); err == nil {
+		t.Error("-n -1: no error")
+	}
+}
+
 func TestSetView(t *testing.T) {
 	a := new(App)
 	if err := a.setView(forge.Config{"view": {"diff": "Combined", "history": "merges only"}}); err != nil {

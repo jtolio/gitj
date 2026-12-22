@@ -71,7 +71,7 @@ Flags come before the other arguments.
 | `gitj HEAD~10` | the history from that commit, with the commit selected |
 | `gitj origin/main fork/topic topic` | the history of all three, with the first one selected |
 | `gitj -all` | every branch and tag, not only HEAD and the mainline |
-| `gitj -n 5000` | 5000 commits instead of 50000 |
+| `gitj -n 5000` | 5000 commits instead of 50000, or of the `commits` setting of a [config file](#config-file) |
 | `gitj -mr 123` | merge request or pull request 123 of the `origin` remote |
 
 An argument that names a directory is the repository. Any other argument is a
@@ -583,6 +583,14 @@ panel header starts on:
 
 The values are the labels of the switches. gitj refuses to start on a setting
 or a value that it does not know. `gitj -h` prints this list.
+
+The `[history]` section sets the number of commits that gitj loads, which is
+50000 without it. The `-n` flag overrides the setting:
+
+```
+[history]
+    commits = 200000
+```
 
 ## Code layout
 

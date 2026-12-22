@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -251,6 +252,37 @@ func (a *App) setView(conf forge.Config) error {
 		return fmt.Errorf("config file: [view] has no setting %q, see gitj -h", name)
 	}
 	return nil
+}
+
+// defaultLimit is the number of commits to load when neither the -n flag
+// nor a config file gives one.
+const defaultLimit = 50000
+
+// historyLimit returns the number of commits to load: the value of the -n
+// flag if it is given, which is when it is not 0, or else the commits
+// setting of the [history] section, or else defaultLimit.
+func historyLimit(conf forge.Config, flag int) (int, error) {
+	history := maps.Clone(conf["history"])
+	value, ok := history["commits"]
+	delete(history, "commits")
+	for name := range history {
+		return 0, fmt.Errorf("config file: [history] has no setting %q, see gitj -h", name)
+	}
+	limit := defaultLimit
+	if ok {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("config file: [history] commits = %s must be a number above 0", value)
+		}
+		limit = n
+	}
+	if flag < 0 {
+		return 0, fmt.Errorf("-n %d must be a number above 0", flag)
+	}
+	if flag > 0 {
+		limit = flag
+	}
+	return limit, nil
 }
 
 // viewHelp lists the settings of the [view] section, one per line.
@@ -774,7 +806,7 @@ Keys:
 `
 
 func main() {
-	limit := flag.Int("n", 50000, "number of commits to load")
+	limitFlag := flag.Int("n", 0, fmt.Sprintf("number of commits to load, instead of the commits setting of a config file or %d", defaultLimit))
 	mrFlag := flag.String("mr", "", "merge request or pull request to review, as a number or a URL")
 	all := flag.Bool("all", false, "show the history of every branch and tag, not only HEAD and the mainline")
 	flag.Usage = func() {
@@ -816,6 +848,10 @@ Config files:
     token       the access token for that host
     url         the address of its API, instead of https://api.github.com, or
                 of https://github.example.com/api/v3 for another host
+
+  [history]
+    commits     the number of commits to load, instead of 50000. The -n
+                flag overrides it.
 
   [view]
     Each setting is the side that a switch in a panel header starts on,
@@ -888,6 +924,10 @@ Config files:
 	if err := new(App).setView(conf); err != nil {
 		fail(err)
 	}
+	limit, err := historyLimit(conf, *limitFlag)
+	if err != nil {
+		fail(err)
+	}
 	if err := servers.configure(conf); err != nil {
 		fail(err)
 	}
@@ -929,7 +969,7 @@ Config files:
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("gitj"), app.Size(1600, 1000))
-		a, err := newApp(w, r, conf, *limit, *all, rev, revs, f, mr)
+		a, err := newApp(w, r, conf, limit, *all, rev, revs, f, mr)
 		if err == nil {
 			err = a.run()
 		}
