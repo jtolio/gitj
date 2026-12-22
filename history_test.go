@@ -85,3 +85,27 @@ func TestTopIsSelectedWhenSelectionIsGone(t *testing.T) {
 		t.Errorf("selection %v, anchor %d and cursor %d, want the top commit", h.sel, h.anchor, h.cursor)
 	}
 }
+
+// A history that grows while it is shown leaves alone what the pointer
+// and the keyboard are doing in it.
+func TestGrowingHistoryKeepsInteraction(t *testing.T) {
+	short, long := linearHistory(4, 8), linearHistory(8, 8)
+	a := &App{}
+	h := &a.history
+	a.showHistory(short)
+	h.setSelection([]int{1}, 1)
+	hash := short.Commits[1].Hash
+	row, arrow := h.clicks.of(hash), h.arrows.of(hash)
+	// Part of the ID is selected, as after a drag over it.
+	h.idSelect = false
+	h.idText.SetText(hash.String()[:12])
+	h.idText.SetCaret(2, 5)
+
+	a.showHistory(long)
+	if h.clicks.of(hash) != row || h.arrows.of(hash) != arrow {
+		t.Error("the row of a commit lost its pointer state")
+	}
+	if start, end := h.idText.Selection(); start != 2 || end != 5 || h.idSelect {
+		t.Errorf("selection in the ID is %d to %d, to be replaced %v, want 2 to 5 and false", start, end, h.idSelect)
+	}
+}

@@ -92,7 +92,14 @@ func (a *App) commitMenu(i int) {
 		{"Copy hash", func(gtx C) { a.copyText(gtx, c.Hash.String()) }},
 		{"Copy subject", func(gtx C) { a.copyText(gtx, c.Subject) }},
 	}
-	a.openMenu(append(items, a.compareItems(a.history.selected[i], func() { a.pickCommit(i, false) })...)...)
+	// The commit may be in another row when the item is chosen, because
+	// the history grows while the menu is open.
+	pick := func() {
+		if i, ok := a.history.rowOf[c.Hash]; ok {
+			a.pickCommit(i, false)
+		}
+	}
+	a.openMenu(append(items, a.compareItems(a.history.selected[i], pick)...)...)
 }
 
 // versionMenu opens the menu of the row of a version of the merge request.

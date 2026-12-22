@@ -99,9 +99,9 @@ type historyPanel struct {
 	graphBar    widget.Scrollbar
 
 	list      widget.List
-	rowHeight int                // height of a list row in pixels, as last laid out
-	clicks    []widget.Clickable // one per commit
-	arrows    []widget.Clickable // one per commit, used by merges that own a branch
+	rowHeight int          // height of a list row in pixels, as last laid out
+	clicks    commitClicks // the rows
+	arrows    commitClicks // the arrows of the merges that own a branch
 	more      widget.Clickable
 	// idText is the box in the header that shows the ID of the selection.
 	// A revision typed into it is selected with Enter.
@@ -131,6 +131,25 @@ type historyPanel struct {
 	mr       *forge.Review // the merge request under review, or nil
 	anchor   int           // commit that a range selection extends from, or -1
 	cursor   int           // commit that the keyboard moves from
+}
+
+// commitClicks holds the pointer state of the rows that were laid out,
+// by commit. A row keeps its state when the history grows, so the row
+// under the pointer stays highlighted and a press that is down still
+// becomes a click.
+type commitClicks map[repo.Hash]*widget.Clickable
+
+// of returns the state of the row of a commit.
+func (m *commitClicks) of(hash repo.Hash) *widget.Clickable {
+	if *m == nil {
+		*m = commitClicks{}
+	}
+	c := (*m)[hash]
+	if c == nil {
+		c = new(widget.Clickable)
+		(*m)[hash] = c
+	}
+	return c
 }
 
 // loadHistory reads the most recent commits and shows them, and starts
@@ -322,7 +341,10 @@ func (a *App) showHistory(hist *repo.History) {
 	h.rowOf = rowOf
 	if a.mr != nil {
 		h.markMR(a.mr)
-		h.versionClicks = make([]widget.Clickable, len(a.mr.Versions))
+		// A press on a version that is still down keeps its state.
+		if len(h.versionClicks) != len(a.mr.Versions) {
+			h.versionClicks = make([]widget.Clickable, len(a.mr.Versions))
+		}
 	}
 	h.chain, h.owner = graph.Chains(h.nodes, hist.Mainline)
 	h.owns = make([]bool, len(h.nodes))
@@ -334,11 +356,11 @@ func (a *App) showHistory(hist *repo.History) {
 	if h.override == nil {
 		h.override = map[repo.Hash]bool{}
 	}
-	h.clicks = make([]widget.Clickable, len(hist.Commits))
-	h.arrows = make([]widget.Clickable, len(hist.Commits))
 	h.cursor = cursor
-	// The ID stays selected when the same selection is shown again.
-	idSelect := h.idSelect || h.idText.SelectionLen() > 0
+	// The text selected in the ID stays as it is. If the history lost
+	// the selected commits, the box takes the new ID and selects it.
+	idSelect := h.idSelect
+	idStart, idEnd := h.idText.Selection()
 	h.setSelection(sel, anchor)
 	if version >= 0 {
 		// A selected version stays selected, or the current version if
@@ -347,6 +369,7 @@ func (a *App) showHistory(hist *repo.History) {
 		h.setVersion(min(version, len(a.mr.Versions)-1))
 	}
 	h.idSelect = idSelect
+	h.idText.SetCaret(idStart, idEnd)
 	h.markPinned()
 	h.arrange()
 	if top = remap(top); top >= 0 && h.pos[top] >= 0 {
@@ -1097,15 +1120,16 @@ func (a *App) layoutCommits(gtx C, apply *func()) D {
 			})
 		}
 		i := h.display[k]
+		hash := h.hist.Commits[i].Hash
 		for {
-			click, ok := h.clicks[i].Update(gtx)
+			click, ok := h.clicks.of(hash).Update(gtx)
 			if !ok {
 				break
 			}
 			extend := click.Modifiers.Contain(key.ModShift)
 			*apply = func() { a.pickCommit(i, extend) }
 		}
-		if h.arrows[i].Clicked(gtx) {
+		if h.arrows.of(hash).Clicked(gtx) {
 			*apply = func() { h.cursor = i; h.setOpen(i, !h.open(i)) }
 		}
 		d := a.commitRow(gtx, k)
@@ -1171,7 +1195,7 @@ func (a *App) commitRow(gtx C, k int) D {
 	c := h.hist.Commits[i]
 	graphWidth := laneSpacing*unit.Dp(min(h.lanes[k], maxLanes)) + 10
 	found := a.find.commits[c.Hash] // a commit that the find box found is in bold
-	return material.Clickable(gtx, &h.clicks[i], func(gtx C) D {
+	return material.Clickable(gtx, h.clicks.of(c.Hash), func(gtx C) D {
 		return layout.Background{}.Layout(gtx,
 			func(gtx C) D {
 				size := gtx.Constraints.Min
@@ -1196,7 +1220,7 @@ func (a *App) commitRow(gtx C, k int) D {
 					children := make([]layout.FlexChild, 0, len(c.Refs)+2)
 					if h.owns[i] {
 						children = append(children, layout.Rigid(func(gtx C) D {
-							return h.arrows[i].Layout(gtx, func(gtx C) D { return arrow(gtx, true, h.open(i)) })
+							return h.arrows.of(c.Hash).Layout(gtx, func(gtx C) D { return arrow(gtx, true, h.open(i)) })
 						}))
 					}
 					for _, r := range c.Refs {
